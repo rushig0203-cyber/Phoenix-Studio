@@ -12,7 +12,6 @@ jobs:
     timeout-minutes: 12
     env:
       PHOENIX_BUILD_DIR: .next-linux-render-check
-      PHOENIX_QUALITY_PROOF_DIR: ${{ runner.temp }}/phoenix-public-quality-linux-arm64
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -33,6 +32,7 @@ jobs:
           node -e "require('./scripts/compile-worker.cjs').compileWorker(process.cwd(), process.env.PHOENIX_BUILD_DIR).catch(error => { console.error(error.message); process.exitCode = 1; })"
       - name: Render and decode a licensed public-footage reel
         run: |
+          export PHOENIX_QUALITY_PROOF_DIR="$RUNNER_TEMP/phoenix-public-quality-linux-arm64"
           export PHOENIX_FFMPEG_PATH="$(command -v ffmpeg)"
           export PHOENIX_FFPROBE_PATH="$(command -v ffprobe)"
           node --max-old-space-size=192 scripts/verify-public-stock-quality.cjs
