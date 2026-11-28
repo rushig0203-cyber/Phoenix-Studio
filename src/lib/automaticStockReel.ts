@@ -20,6 +20,8 @@ export function automaticStockReelOptions(topic: string): StockReelOptions {
 export const AUTOMATIC_STOCK_REEL_MIN_SOURCES = 4;
 export const AUTOMATIC_STOCK_REEL_MAX_SOURCES = 10;
 const MAX_COMPANION_RESOLUTIONS = 16;
+// These catalog IDs were visually confirmed to contradict their titles.
+const mislabeledStock = new Set(["pexels:34636527", "pexels:34656700", "pexels:38754838", "pixabay:172331", "pixabay:264361"]);
 
 // These describe presentation or a catalog request, rather than its subject.
 const genericWords = new Set("a an the and or in on at of to for with from by is are as into through over under video videos clip clips footage stock pexels pixabay filmed film shot shots view views portrait landscape vertical horizontal beautiful cinematic amazing stunning scenic scenery nature natural travel session sessions suggestion suggestions aerial drone camera closeup wide angle slow motion commercial advertisement".split(" "));
@@ -61,10 +63,21 @@ const builtVegetationSetting = /\b(?:skylines?|skyscrapers?|buildings?|roads?|ro
 const greenVegetationCue = /\b(?:green|lush|verdant|foliage|flowering|blossoming|blossoms?|flowers?)\b/i;
 const explicitGreenColourCue = /\b(?:green|lush|verdant|foliage)\b/i;
 const naturalHabitatCue = /\b(?:forests?|woodlands?|woods|jungles?|gardens?|flowers?|petals?|blossoms?|tulips?|roses?)\b/i;
+const seaLionCue = /\bsea[\s_-]+lions?\b/i;
+const seaLionMentions = new RegExp(seaLionCue.source, "gi");
+const guardedAnimalFamilies = [
+  { name: "cat", cue: /\b(?:cats?|kittens?)\b/i },
+  { name: "cheetah", cue: /\bcheetahs?\b/i },
+  { name: "jaguar", cue: /\bjaguars?\b/i },
+  { name: "leopard", cue: /\bleopards?\b/i },
+  { name: "lion", cue: /\b(?:lions?|lioness(?:es)?)\b/i },
+  { name: "tiger", cue: /\btigers?\b/i },
+  { name: "sea lion", cue: seaLionCue },
+];
+const guardedAnimals = new Set(guardedAnimalFamilies.map(animal => animal.name));
 const animalFamilies: Array<{ name: string; cue: RegExp }> = [
   { name: "horse", cue: /\b(?:horses?|ponies|foals?|equine|equestrian)\b/i },
   { name: "dog", cue: /\b(?:dogs?|puppies|canine)\b/i },
-  { name: "cat", cue: /\b(?:cats?|kittens?|feline)\b/i },
   { name: "bird", cue: /\b(?:birds?|eagles?|owls?|parrots?|sparrows?|robins?|kingfishers?|flocks?)\b/i },
   { name: "deer", cue: /\b(?:deer|elk|moose|reindeer)\b/i },
   { name: "cattle", cue: /\b(?:cows?|cattle|bulls?|calves?)\b/i },
@@ -72,8 +85,6 @@ const animalFamilies: Array<{ name: string; cue: RegExp }> = [
   { name: "goat", cue: /\bgoats?\b/i },
   { name: "elephant", cue: /\belephants?\b/i },
   { name: "giraffe", cue: /\bgiraffes?\b/i },
-  { name: "lion", cue: /\blions?\b/i },
-  { name: "tiger", cue: /\btigers?\b/i },
   { name: "bear", cue: /\bbears?\b/i },
   { name: "fox", cue: /\bfox(?:es)?\b/i },
   { name: "rabbit", cue: /\b(?:rabbits?|hares?)\b/i },
@@ -81,8 +92,9 @@ const animalFamilies: Array<{ name: string; cue: RegExp }> = [
   { name: "monkey", cue: /\b(?:monkeys?|apes?|primates?)\b/i },
   { name: "dolphin", cue: /\bdolphins?\b/i },
   { name: "whale", cue: /\bwhales?\b/i },
-  { name: "seal", cue: /\b(?:seals?|sea lions?)\b/i },
+  { name: "seal", cue: /\bseals?\b/i },
   { name: "fish", cue: /\b(?:fish|fishes)\b/i },
+  ...guardedAnimalFamilies,
 ];
 // Keep named subjects/actions from the chosen shot, not merely its background.
 // Generic people/walking are deliberately not a lock: a park reel can still
@@ -107,7 +119,11 @@ const dayPhases: Array<{ name: string; cue: RegExp }> = [
   { name: "night", cue: /\b(?:night|nighttime|midnight|moonlit|stars?|starry)\b|\bafter\s+dark\b/i },
 ];
 const explicitDayPhase = (description: string) => dayPhases.find(phase => phase.cue.test(description))?.name;
-const explicitAnimalFamilies = (description: string) => animalFamilies.filter(family => family.cue.test(description)).map(family => family.name);
+function explicitAnimalFamilies(description: string) {
+  const subjects = description.replace(/\b(?:big|wild)[\s_-]+cats?\b/gi, "");
+  const landSubjects = subjects.replace(seaLionMentions, "");
+  return animalFamilies.filter(family => family.cue.test(family.name === "lion" ? landSubjects : subjects)).map(family => family.name);
+}
 const explicitOutdoorActivities = (description: string) => outdoorActivities.filter(activity => activity.cue.test(description)).map(activity => activity.name);
 function dayPhaseCompatible(anchorPhase: string | undefined, candidatePhase: string | undefined, preferredPhase?: string) {
   if (anchorPhase) {
@@ -198,7 +214,7 @@ export function automaticStockCompanionQuery(anchor: NaturalStock, query: string
 }
 
 function subjectWords(value: string) {
-  return [...new Set((value.toLowerCase().match(/[\p{L}][\p{L}\p{N}]{1,}/gu) || [])
+  return [...new Set((value.toLowerCase().replace(/\blioness(?:es)?\b/g, "lion").match(/[\p{L}][\p{L}\p{N}]{1,}/gu) || [])
     .filter(word => !genericWords.has(word)).map(word => {
       if (word.length > 4 && /ies$/.test(word)) return word.slice(0, -3) + "y";
       if (word.length > 4 && /(?:ch|sh|ss|x|z)es$/.test(word)) return word.slice(0, -2);
@@ -220,7 +236,8 @@ function catalogDescription(video: NaturalStock) {
 }
 
 function validFilmedSource(video: NaturalStock) {
-  return AUTOMATIC_STOCK_PROVIDERS.includes(video.provider) && !!stockMediaIdentity(video.provider, video.id)
+  const identity = stockMediaIdentity(video.provider, video.id);
+  return AUTOMATIC_STOCK_PROVIDERS.includes(video.provider) && !!identity && !mislabeledStock.has(identity)
     && Number.isFinite(video.width) && Number.isFinite(video.height) && Math.min(video.width, video.height) >= AUTOMATIC_STOCK_MIN_NATIVE_EDGE
     && Number.isFinite(video.duration) && video.duration >= 1
     && !animationMetadata.test(catalogDescription(video))
@@ -230,6 +247,11 @@ function validFilmedSource(video: NaturalStock) {
 function queryMatch(video: NaturalStock, query: string, wanted: string[]) {
   const description = catalogDescription(video), words = subjectWords(description);
   if (!validFilmedSource(video) || footageMetadataMismatch(description, query)) return 0;
+  const requestedAnimals = explicitAnimalFamilies(query).filter(animal => guardedAnimals.has(animal));
+  if (requestedAnimals.length) {
+    const describedAnimals = explicitAnimalFamilies(description).filter(animal => guardedAnimals.has(animal));
+    if (requestedAnimals.length !== describedAnimals.length || requestedAnimals.some(animal => !describedAnimals.includes(animal))) return 0;
+  }
   // Inflection normalization must not turn 'parking' into the subject 'park',
   // including starting cards, before an owner can accidentally choose one.
   if (/\bparks?\b/i.test(query) && !parkingScene.test(query) && parkingScene.test(description)) return 0;
@@ -320,8 +342,15 @@ export async function automaticStockSources(anchor: NaturalStock, query: string,
   // Reject an unrelated selected ID before asking either catalog for companions.
   automaticStockCompanions(anchor, [], query, recentlyUsed, unavailable);
   const companionQuery = automaticStockCompanionQuery(anchor, query);
-  const searches = await Promise.allSettled([...new Set(providers)].map(provider => catalog.search(provider, companionQuery)));
-  const candidates = automaticStockCompanions(anchor, searches.flatMap(result => result.status === "fulfilled" ? result.value : []), query, recentlyUsed, unavailable);
+  async function search(term: string) {
+    const results = await Promise.allSettled([...new Set(providers)].map(provider => catalog.search(provider, term)));
+    return results.flatMap(result => result.status === "fulfilled" ? result.value : []);
+  }
+  const pool = await search(companionQuery);
+  let candidates = automaticStockCompanions(anchor, pool, query, recentlyUsed, unavailable);
+  if (companionQuery !== query.trim() && candidates.length + 1 < AUTOMATIC_STOCK_REEL_MIN_SOURCES) {
+    candidates = automaticStockCompanions(anchor, [...pool, ...await search(query.trim())], query, recentlyUsed, unavailable);
+  }
   const anchorPhase = explicitDayPhase(catalogDescription(anchor));
   const preferredPhase = anchorPhase || candidates.map(candidate => explicitDayPhase(catalogDescription(candidate))).find(Boolean);
   const sources = [anchor];

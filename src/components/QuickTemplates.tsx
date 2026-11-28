@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ContentIdea, SuggestionReason } from "@/lib/contentIdeas";
-import { FOOTAGE_SUGGESTION_REFRESH_MS, installFootageSuggestionRefresh, nextStoredFootageSuggestions, recordStoredFootageSuggestions, stockTopicPool } from "@/lib/stockFootageSuggestions";
+import { FOOTAGE_SUGGESTION_REFRESH_MS, QUICK_TEMPLATE_COUNT, installFootageSuggestionRefresh, nextStoredFootageSuggestions, recordStoredFootageSuggestions, stockTopicPool } from "@/lib/stockFootageSuggestions";
 import { isQuickTemplateSource, type QuickTemplateOpening, type QuickTemplateRequest } from "@/lib/quickTemplates";
 import JobProgress from "./JobProgress";
 import StudioActivity from "./StudioActivity";
@@ -10,10 +10,10 @@ import StudioActivity from "./StudioActivity";
 type Template = ContentIdea & SuggestionReason & { opening?: QuickTemplateOpening };
 type TemplateJob = { status: string; progress: number; stage?: string; error?: string };
 const catalogue = new Map(stockTopicPool().map(idea => [idea.id, idea]));
-const batchKey = "phoenix-quick-template-batch-v3";
+const batchKey = "phoenix-quick-template-batch-v4";
 
 function validBatch(ideas: Template[]) {
-  return Array.isArray(ideas) && ideas.length <= 6 && new Set(ideas.map(idea => idea?.id)).size === ideas.length
+  return Array.isArray(ideas) && ideas.length <= QUICK_TEMPLATE_COUNT && new Set(ideas.map(idea => idea?.id)).size === ideas.length
     && ideas.every(idea => idea && catalogue.get(idea.id)?.query === idea.query && catalogue.get(idea.id)?.title === idea.title
       && typeof idea.reason === "string" && !!idea.reason.trim() && idea.reason.length <= 220 && !/[\u0000-\u001f\u007f]/.test(idea.reason)
       && (idea.opening === undefined || (isQuickTemplateSource(idea.opening) && typeof idea.opening.image === "string"
@@ -65,7 +65,6 @@ export default function QuickTemplates({ request, job, onRequest, onStarted, onR
         }
         if (!mounted.current || controller.signal.aborted) return false;
         const choices = data.ideas.filter(idea => idea.opening);
-        if (data.ideas.length && !choices.length) throw new Error("No eligible opening shots were found. Try More templates or enter a topic.");
         cursor.current = data.nextCursor;
         recordStoredFootageSuggestions(storage, choices, data.nextCursor);
         setTemplates(choices);
@@ -163,7 +162,7 @@ export default function QuickTemplates({ request, job, onRequest, onStarted, onR
     </div>
     {loading && !templates.length ? <StudioActivity label="Finding your next video…" /> : null}
     {error ? <p role="alert" className="mt-4 text-sm">{error}</p> : null}
-    {!loading && !error && !templates.length ? <p className="mt-4 text-sm text-muted-foreground">No fresh matches yet. Try your own topic.</p> : null}
+    {!loading && !error && !templates.length ? <p className="mt-4 text-sm text-muted-foreground">No templates with matching footage in this batch. Try More templates or enter a topic.</p> : null}
     <div data-template-choices>{templates.map(template => <button key={template.id} data-quick-template type="button"
       disabled={disabled || preparing || !template.opening} onClick={() => void create(template)}
       aria-label={template.opening ? `Make video: ${template.title}` : `${template.title}: opening shot unavailable`}>

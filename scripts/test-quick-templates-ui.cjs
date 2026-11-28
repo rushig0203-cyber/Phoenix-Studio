@@ -28,6 +28,7 @@ const uuid = '11111111-1111-4111-8111-111111111111';
 const context = { now: Date.parse('2026-11-17T12:00:00Z'), recent: [
   { reviewId: 'panda', title: 'Panda eating bamboo', observations: ['Panda eating bamboo'], workflow: 'stock-reel', posted: true, createdAt: '2026-11-16' },
   { reviewId: 'rabbit', title: 'Rabbit in a meadow', observations: ['Rabbit in a meadow'], workflow: 'stock-reel', posted: true, createdAt: '2026-11-15' },
+  { reviewId: 'swiss-train', title: 'Train beside a lake in Switzerland', observations: ['A train following the shore of a mountain lake.'], workflow: 'stock-reel', posted: true, createdAt: '2026-11-14' },
 ], feedback: [], strongerTopics: [] };
 
 // Real UI handlers with inert JSX and isolated API fixtures. No server, provider,
@@ -53,7 +54,9 @@ async function harness(options = {}) {
       if (url.startsWith('/api/content-suggestions?')) {
         assert.ok(!init.method); const query = new URL(url, 'http://fixture').searchParams;
         assert.equal(query.get('workflow'), 'footage'); assert.equal(query.get('opening'), '1');
-        const result = suggestions.personalizedStockSuggestions(context, Number(query.get('cursor')), query.get('seen').split(',').filter(Boolean));
+        const cursor = Number(query.get('cursor'));
+        const result = suggestions.personalizedStockSuggestions(context, cursor, query.get('seen').split(',').filter(Boolean), true);
+        if (options.emptyFirst && cursor === 0) return response({ ...result, ideas: [] });
         return response({ ...result, ideas: result.ideas.map((idea, index) => ({ ...idea,
           opening: options.missing === index ? undefined : { provider: 'pexels', id: index + 1, image: `https://images.pexels.com/fixture-${index + 1}.jpg` },
         })) });
@@ -71,13 +74,13 @@ async function harness(options = {}) {
   return { cards, button, render, flush, requests, started, states, get request() { return request; }, get tree() { return tree; }, get uuids() { return uuids; }, get retries() { return retries; }, setJob(value) { job = value; render(); }, setReelActivity(value) { reelActivityAt = value; render(); }, unmount() { cleanups.forEach(cleanup => cleanup()); } };
 }
 
-test('Create shows six suggestions with one opening clip image each and starts no jobs', async () => {
+test('Create shows up to five suggestions with one opening clip image each and starts no jobs', async () => {
   const h = await harness();
-  assert.equal(h.cards().length, 6); assert.equal(h.requests.length, 1); assert.equal(h.uuids, 0);
+  assert.ok(h.cards().length >= 3 && h.cards().length <= 5); assert.equal(h.requests.length, 1); assert.equal(h.uuids, 0);
   assert.equal(nodes(h.tree).filter(node => node.type === 'input' || node.type === 'select').length, 0);
   assert.ok(h.cards().every(card => nodes(card).filter(node => node.type === 'img').length === 1));
   const before = h.cards().map(node => node.key); h.button('More templates').props.onClick(); await h.flush();
-  assert.equal(h.cards().length, 6); assert.ok(h.cards().every(node => !before.includes(node.key)));
+  assert.ok(h.cards().length >= 3 && h.cards().length <= 5); assert.ok(h.cards().every(node => !before.includes(node.key)));
   assert.equal(h.requests.filter(request => request.method === 'POST').length, 0);
 });
 
@@ -113,6 +116,15 @@ test('a missing catalog image does not show a fake preview or secretly choose an
   assert.equal(h.cards().length, wholeDeck.cards().length - 1);
   assert.ok(h.cards().every(card => card.key !== wholeDeck.cards()[0].key && nodes(card).some(node => node.type === 'img')));
   assert.equal(h.requests.filter(request => request.method === 'POST').length, 0);
+});
+
+test('an unavailable batch allows More templates to move forward', async () => {
+  const h = await harness({ emptyFirst: true });
+  assert.equal(h.cards().length, 0);
+  assert.match(text(h.tree), /No templates with matching footage in this batch/);
+  h.button('More templates').props.onClick(); await h.flush();
+  assert.ok(h.cards().length > 0);
+  assert.ok(h.requests.every(request => !request.method));
 });
 
 test('reopening within a day uses the same catalog previews and overdue reopening refreshes', async () => {
@@ -158,7 +170,7 @@ test('failed saved videos retry their job while a definite unavailable template 
   assert.equal(h.requests.filter(request => request.method === 'POST').length, 0);
   const unavailable = await harness({ post: () => response({ error: 'No related eligible footage' }, 400) });
   unavailable.cards()[0].props.onClick(); await unavailable.flush(); unavailable.button('Choose another template').props.onClick(); await unavailable.flush();
-  assert.equal(unavailable.request, null); assert.equal(unavailable.cards().length, 6);
+  assert.equal(unavailable.request, null); assert.ok(unavailable.cards().length > 0);
 });
 
 test('durable requests reject malformed input and completed review selection requires the exact job', () => {
@@ -179,6 +191,6 @@ test('accepted tracking can return to templates without cancelling, retrying or 
   assert.equal(nodes(h.tree).filter(node => node.type === 'JobProgress').length, 0, 'Missing job data cannot invent Queued or zero percent progress');
   assert.match(h.button('Back to templates').props.title, /saved job continues/);
   h.button('Back to templates').props.onClick(); await h.flush();
-  assert.equal(h.request, null); assert.equal(h.cards().length, 6); assert.equal(h.retries, 0);
+  assert.equal(h.request, null); assert.ok(h.cards().length > 0); assert.equal(h.retries, 0);
   assert.ok(h.requests.every(request => !request.method), 'Dismissal is UI-only and never changes saved work');
 });

@@ -7,7 +7,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const { once } = require('node:events');
 const root = path.resolve(__dirname, '..');
 const date = '2026-11-17T12:00:00Z';
-const templateTitles = ['Owls', 'Pandas', 'Rabbits', 'Waterfall', 'Switzerland', 'Lake'];
+const templateTitles = ['Owls', 'Pandas', 'Rabbits', 'Waterfall', 'Switzerland'];
 const templates = templateTitles.map((title, index) => ({ id: `footage-${title.toLowerCase()}`, title, query: title,
   workflow: 'stock-reel', category: 'Nature & wildlife', reason: `A fresh ${title.toLowerCase()} idea inspired by your saved wildlife and outdoor videos.`,
   opening: { provider: 'pexels', id: index + 1, image: `https://images.pexels.com/fixture-opening-${index + 1}.jpg` } }));
@@ -37,8 +37,8 @@ function checkFixtures() {
   const helpers = require('../src/lib/quickTemplates.ts');
   assert.deepEqual(helpers.parseQuickTemplateRequest(JSON.stringify(request)), request);
   assert.equal(helpers.quickTemplateReview([file], request.jobId), file);
-  assert.equal(new Set(templates.map(template => template.id)).size, 6);
-  console.log('Six catalogue fixtures and the exact saved-request/completed-output match verified.');
+  assert.equal(new Set(templates.map(template => template.id)).size, 5);
+  console.log('Five catalogue fixtures and the exact saved-request/completed-output match verified.');
 }
 
 async function run() {
@@ -208,8 +208,8 @@ async function run() {
     verify('Recommendation loading uses shared indeterminate activity', await page.locator('[data-quick-templates] .studio-activity progress:not([value])').count() === 1);
     await capture('studio-loading');
     releaseSuggestions();
-    await page.waitForFunction(() => document.querySelectorAll('[data-quick-template]').length === 6 && document.querySelector('[data-quick-templates]')?.getAttribute('aria-busy') === 'false');
-    verify('Six named template actions', await page.getByRole('button', { name: /^Make video: / }).count() === 6);
+    await page.waitForFunction(() => document.querySelectorAll('[data-quick-template]').length === 5 && document.querySelector('[data-quick-templates]')?.getAttribute('aria-busy') === 'false');
+    verify('Five named template actions', await page.getByRole('button', { name: /^Make video: / }).count() === 5);
     await page.keyboard.press('Tab');
     await page.locator('[data-quick-template]').first().focus();
     const style = await page.locator('[data-quick-template]').first().evaluate(element => { const css = getComputedStyle(element); return { radius: css.borderRadius, outline: css.outlineStyle, outlineWidth: css.outlineWidth, background: getComputedStyle(element.closest('[data-studio-theme]')).backgroundColor }; });

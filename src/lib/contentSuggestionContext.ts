@@ -68,6 +68,7 @@ function projectSuggestionContext(reviewValue: unknown, feedbackValue: unknown, 
   }
   const feedback = [...latest.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 120).map(record => record.value);
   const strongerTopics: SuggestionContext["strongerTopics"] = [];
+  let strongerStockSubjects: string[] = [];
   if (object(performanceValue) && performanceValue.version === 1 && object(performanceValue.account)
     && typeof performanceValue.account.id === "string" && /^\d{1,40}$/.test(performanceValue.account.id)
     && text(performanceValue.account.connectionRevision, 200) && Array.isArray(performanceValue.videos) && performanceValue.videos.length <= 5000) {
@@ -97,10 +98,17 @@ function projectSuggestionContext(reviewValue: unknown, feedbackValue: unknown, 
         status: ["ready", "limited", "syncing", "error", "rate_limited"].includes(String(performanceValue.status)) ? performanceValue.status as InstagramPerformanceState["status"] : "not_connected",
         detail: "", lastSuccessfulSyncAt: date(performanceValue.lastSuccessfulSyncAt, now), lastSuccessfulBatchAt: date(performanceValue.lastSuccessfulBatchAt, now),
         videos: videos.filter(video => video.creationType === kind), scannedVideos: videos.length, historyComplete: false };
-      strongerTopics.push(...instagramPerformanceSummary(state, now).topicPreferences.map(topic => ({ topic: topic.topic, workflow: kind, evidenceCount: topic.evidenceCount })));
+      const summary = instagramPerformanceSummary(state, now);
+      strongerTopics.push(...summary.topicPreferences.map(topic => ({ topic: topic.topic, workflow: kind, evidenceCount: topic.evidenceCount })));
+      if (kind === "stock-reel") {
+        const strongerIds = new Set(summary.assessments.filter(row => row.label === "stronger").map(row => row.videoId));
+        strongerStockSubjects = state.videos.filter(video => video.mediaProductType === "REELS" && video.topic && strongerIds.has(video.id))
+          .slice(0, 30).map(video => video.topic!);
+      }
     }
   }
-  const context: SuggestionContext = { now, recent, feedback, strongerTopics: strongerTopics.slice(0, 12) };
+  const context: SuggestionContext = { now, recent, feedback, strongerTopics: strongerTopics.slice(0, 12),
+    ...(strongerStockSubjects.length ? { strongerStockSubjects } : {}) };
   return { context, reviewById };
 }
 

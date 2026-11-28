@@ -12,9 +12,10 @@ Open **Phoenix Studio** from the Desktop shortcut, then use
 Create has three dedicated workspaces:
 
 - **[Make a Reel](http://localhost:3000/dashboard#create)** (`#create`): start
-  from six templates based on saved videos, confirmed posts and available
-  feedback. One click finds related footage and queues a reel; its exact finished
-  video opens for review. Interrupted confirmations reuse the saved request.
+  from up to five ideas with a proposed opening and matching clips in the stock
+  catalog. Saved videos, confirmed posts and available feedback guide the mix.
+  One click finds the footage and queues a reel. Its finished video opens for
+  review. Interrupted confirmations reuse the saved request.
   **More templates** rotates the choices. **Choose your own topic** opens a custom
   footage search where you can select a reference video. Length follows usable
   content, not a padded duration; automatic recipes do not slow, loop or freeze
@@ -187,15 +188,14 @@ details collapsed. Hourly housekeeping soft-archives local failed history after
 seven days; originals, finished videos and protected publishing journals stay saved.
 Locked stores wait for a later idle pass. Active or uncertain provider work is
 excluded from this cleanup.
-Create a Video and Make a Reel suggestions reconsider saved work every 15 days,
-when reopened and when you choose **More ideas** or **More templates**. Confirmed posts, recent visual subjects,
-structured story/visual feedback and fresh comparable Instagram results guide
-relevance. A posted edit contributes to the original video's topic, and multiple
-versions count as one piece of evidence. Recently posted
-subjects and the last 48 shown ideas are excluded when possible. Each concise
-card explains its basis; a longer creation premise stays optional. No extra model
-or provider search is used to load suggestions. Unavailable browser storage keeps
-history only for that visit. Report refresh bypasses the short news cache without
+Create a Video and Make a Reel suggestions reconsider saved work daily, after a
+video finishes, and when you choose **More ideas** or **More templates**. Confirmed
+posts, recent visual subjects, story and visual feedback, and fresh comparable
+Instagram results guide relevance. A posted edit contributes to the original
+video's topic, and multiple versions count as one piece of evidence. Quick
+templates suggest an opening and use bounded stock catalog checks to look for an
+opener and at least three related clips. Loading ideas requires no model.
+Unavailable browser storage keeps history only for that visit. Report refresh bypasses the short news cache without
 inventing headlines when the source has not changed. Changed creation selections
 use a new request identity, and saved requests cannot silently return an older topic.
 Earlier custom narration, visual searches and lyrics remain saved when the topic

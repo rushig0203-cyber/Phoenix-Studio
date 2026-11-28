@@ -179,6 +179,62 @@ test('automatic starting cards share POST subject, animation and duration criter
   assert.deepEqual(identities(automatic.automaticStockChoices([anchor, good], 'cinematic videos')), []);
 });
 
+test('a named cat needs consistent species evidence in the opener and each companion', () => {
+  const cheetah = video(1, 'Cheetahs in open plains');
+  const matching = video(2, 'Cheetah, a big cat resting in open plains');
+  const conflicting = [
+    video(3, 'Cheetah · leopard · animal'),
+    video(4, 'House cat playing as a cheetah'),
+    video(5, 'Cheetah with a kitten'),
+    video(6, 'Big cat in open plains'),
+  ];
+  assert.deepEqual(identities(automatic.automaticStockChoices([cheetah, matching, ...conflicting], 'Cheetahs')), ['pexels:1', 'pexels:2']);
+  assert.deepEqual(identities(automatic.automaticStockCompanions(cheetah, [matching, ...conflicting], 'Cheetahs')), ['pexels:2']);
+
+  const landLion = video(10, 'Lioness by the sea');
+  const seaLion = video(11, 'Sea lions by the coast');
+  assert.deepEqual(identities(automatic.automaticStockChoices([landLion, seaLion], 'Lions')), ['pexels:10']);
+  assert.deepEqual(identities(automatic.automaticStockChoices([landLion, seaLion], 'Sea lions')), ['pexels:11']);
+  assert.deepEqual(identities(automatic.automaticStockCompanions(landLion, [seaLion, video(12, 'Lions by the sea')], 'Lions')), ['pexels:12']);
+});
+
+test('verified misleading catalog clips are excluded even when the title looks relevant', () => {
+  const cheetah = video(34833591, 'Majestic cheetahs in African savanna');
+  const good = video(30333087, 'Majestic cheetah in African plains');
+  const bad = [
+    video(34636527, 'Cheetah resting in natural habitat'),
+    video(34656700, 'Cheetah roaming in natural enclosure'),
+    video(38754838, 'Cheetahs rest and play on open plains'),
+    video(172331, 'Cheetah in water', { provider: 'pixabay', sourcePage: 'https://pixabay.com/videos/id-172331/' }),
+    video(264361, 'Cheetah · male cheetah · predator', { provider: 'pixabay', sourcePage: 'https://pixabay.com/videos/id-264361/' }),
+  ];
+  assert.deepEqual(identities(automatic.automaticStockChoices([cheetah, good, ...bad], 'Cheetahs')), ['pexels:34833591', 'pexels:30333087']);
+  assert.deepEqual(identities(automatic.automaticStockCompanions(cheetah, [good, ...bad], 'Cheetahs')), ['pexels:30333087']);
+  assert.throws(() => automatic.automaticStockCompanions(bad[2], [cheetah, good], 'Cheetahs'), /catalog detail/);
+});
+
+test('a sparse context search tries the exact original topic once and retains species filtering', async () => {
+  const cheetah = video(1, 'Cheetah resting in a meadow');
+  const valid = [video(2, 'Cheetah sitting in a meadow'), video(3, 'Cheetah resting in a meadow'), video(4, 'Cheetah standing in a meadow')];
+  const found = new Map(valid.map(item => [item.id, item]));
+  const queries = [];
+  const sources = await automatic.automaticStockSources(cheetah, 'Cheetahs', ['pexels'], {
+    async search(provider, query) {
+      queries.push(query);
+      return query === 'Cheetahs meadow'
+        ? valid.slice(0, 1)
+        : [...valid, video(5, 'Cheetah · leopard · meadow'), video(38754838, 'Cheetah in a meadow')];
+    },
+    async resolve(provider, id) {
+      assert.ok(found.has(id), 'Misleading stock must never be resolved');
+      return found.get(id);
+    },
+  });
+  assert.deepEqual(queries, ['Cheetahs meadow', 'Cheetahs']);
+  assert.deepEqual(new Set(identities(sources)), new Set(['pexels:1', 'pexels:2', 'pexels:3', 'pexels:4']));
+  assert.equal(sources[0].id, cheetah.id);
+});
+
 test('automatic cards require a real native720shortedge, not nominal output pixels or portrait shape alone', () => {
   const low = video(2, 'Sun City skyline', { width: 540, height: 960 }), wide = video(3, 'Sun City skyline', { width: 1280, height: 720 });
   assert.deepEqual(identities(automatic.automaticStockChoices([low, anchor, wide, video(4, 'Sun City skyline', { width: Infinity })], 'Sun City')), ['pexels:1', 'pexels:3']);

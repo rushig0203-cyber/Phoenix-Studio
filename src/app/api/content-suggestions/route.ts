@@ -32,7 +32,7 @@ export async function GET(request: Request) {
   } catch { return Response.json({ error: "Use a saved suggestion workflow, cursor and up to 48 known topic IDs." }, { status: 400, headers }); }
   try {
     const context = await loadSuggestionContext();
-    const result = workflow === "footage" ? personalizedStockSuggestions(context, cursor, seen) : personalizedCreationRecommendations(context, cursor, seen, kind);
+    const result = workflow === "footage" ? personalizedStockSuggestions(context, cursor, seen, opening) : personalizedCreationRecommendations(context, cursor, seen, kind);
     const relevant = context.recent.filter(record => !record.news && (workflow === "creation" || record.workflow === "stock-reel"));
     const recentIds = new Set(relevant.map(record => record.reviewId));
     const batch = result.ideas.slice(0, 6);

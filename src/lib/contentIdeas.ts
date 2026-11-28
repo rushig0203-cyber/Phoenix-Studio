@@ -6,6 +6,7 @@ export type SuggestionContext = {
   recent: Array<{ reviewId: string; title: string; workflow: SuggestionWorkflow; createdAt: string; observations: string[]; news?: boolean; posted?: boolean }>;
   feedback: Array<{ reviewId: string; decision: "keep" | "revise"; storyRating: number; visualRating: number }>;
   strongerTopics: Array<{ topic: string; workflow: SuggestionWorkflow; evidenceCount: number }>;
+  strongerStockSubjects?: string[];
 };
 const collections: Array<{ category: string; workflow: ContentIdea["workflow"]; ideas: Array<[string, string]> }> = [
   { category: "Nature & wildlife", workflow: "stock-reel", ideas: [["A quiet minute beside a waterfall", "forest waterfall"], ["Waves arriving one after another", "ocean waves beach"], ["Birds building their home", "bird nest"], ["Morning light through the forest", "forest sunlight"], ["A butterfly in the garden", "butterfly flower"]] },

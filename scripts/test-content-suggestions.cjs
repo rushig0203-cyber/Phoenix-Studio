@@ -125,7 +125,7 @@ test('a crowded saved history keeps five or six valid templates and places fresh
 });
 
 test('fallback and personalized batches omit rejected class, English, skating and drawing topics', () => {
-  const rejected = /class|english|skate|draw|sketch/i;
+  const rejected = /class|english|skate|skating|draw|sketch/i;
   for (let cursor = 0; cursor < 300; cursor += 6) {
     assert.ok(footage.stockFootageSuggestions(cursor).every(idea => !rejected.test(`${idea.title} ${idea.query}`)));
   }
@@ -133,6 +133,31 @@ test('fallback and personalized batches omit rejected class, English, skating an
   const result = footage.personalizedStockSuggestions(context([record(30, 'Drawing class in English with skateboards', { posted: true })]));
   assert.ok(result.ideas.every(idea => !rejected.test(`${idea.title} ${idea.query}`)));
   assert.ok(result.ideas.every(idea => ['Nature & wildlife', 'Animals & everyday moments', 'Places & travel', 'Movement & outdoors', 'Architecture & design'].includes(idea.category)));
+});
+
+test('quick templates offer short visual angles, distinct follow-ups and at most two adjacent slots', () => {
+  const profile = context([
+    record(1, 'Lions', { posted: true, observations: ['Lion cubs move around a log.'] }),
+    record(2, 'Forest', { posted: true }),
+    record(3, 'Train', { posted: true }),
+    record(4, 'Switzerland', { posted: true }),
+  ], { strongerStockSubjects: ['Seals', 'Lions'] });
+  const first = footage.personalizedStockSuggestions(profile, 0, [], true);
+  assert.equal(first.ideas.length, 5);
+  assert.equal(first.ideas[0].title, 'Lion cubs', 'A different searchable angle can follow the broad completed subject');
+  assert.ok(first.ideas.slice(0, 3).every(idea => ['Animals & everyday moments', 'Nature & wildlife'].includes(idea.category)));
+  assert.ok(first.ideas.every(idea => idea.title === idea.query && idea.query.split(/\s+/).length <= 2 && /open|start|begin|reveal|lead|follow|show|put|frame|place/i.test(idea.reason)));
+  assert.equal(first.ideas[0].basis, 'observed-response');
+  const lone = footage.personalizedStockSuggestions({ ...profile, strongerStockSubjects: ['Lions', 'lions'] }, 0, [], true);
+  assert.ok(lone.ideas.every(idea => idea.basis !== 'observed-response'), 'One mature subject cannot establish family evidence');
+  const refreshed = footage.personalizedStockSuggestions(profile, first.nextCursor, first.ideas.map(idea => idea.id), true);
+  assert.ok(refreshed.ideas.length > 0);
+  assert.ok(refreshed.ideas.every(idea => !first.ideas.some(previous => previous.id === idea.id)));
+  const completed = footage.personalizedStockSuggestions({ ...profile, recent: [...profile.recent, record(5, 'Lion cubs', { posted: true })] }, 0, [], true);
+  assert.ok(completed.ideas.every(idea => idea.title !== 'Lion cubs'), 'Reject the exact saved angle');
+  const aged = footage.personalizedStockSuggestions({ ...profile, recent: [...profile.recent,
+    record(5, 'Lion cubs', { posted: true, createdAt: new Date(now - 31 * 24 * hour).toISOString() })] }, 0, [], true);
+  assert.ok(aged.ideas.some(idea => idea.title === 'Lion cubs'), 'An older angle can use fresh footage again');
 });
 
 test('v1 history is compatible, bounded and records only the batch actually displayed', () => {
@@ -175,10 +200,12 @@ test('only fresh comparable measured results can contribute stronger topic evide
   const fresh = savedPerformance(reviews);
   const value = loader.suggestionContextFromMetadata(reviews, [], fresh, now);
   assert.deepEqual(plain(value.strongerTopics), [{ topic: 'Quiet panda morning', workflow: 'stock-reel', evidenceCount: 2 }]);
+  assert.deepEqual(plain(value.strongerStockSubjects), ['Quiet panda morning', 'Quiet panda morning']);
   const suggestions = footage.personalizedStockSuggestions(value);
   assert.ok(suggestions.ideas.some(idea => idea.basis === 'observed-response'));
   for (const invalid of [savedPerformance(reviews, 49), { ...fresh, status: 'not_connected' }, { ...fresh, account: undefined }, { ...fresh, videos: fresh.videos.slice(0, 3) }]) {
     assert.deepEqual(plain(loader.suggestionContextFromMetadata(reviews, [], invalid, now).strongerTopics), []);
+    assert.equal(loader.suggestionContextFromMetadata(reviews, [], invalid, now).strongerStockSubjects, undefined);
   }
 });
 
@@ -267,41 +294,52 @@ test('API validates the local request and known bounded IDs before loading optio
   assert.equal(invalidOpening.status, 400);
   const withOpenings = await route.GET(new Request('http://localhost:3000/api/content-suggestions?workflow=footage&opening=1'));
   assert.equal(withOpenings.status, 200);
-  assert.equal((await withOpenings.json()).ideas[0].opening.id, 1);
+  const deck = (await withOpenings.json()).ideas;
+  assert.ok(deck.length > 0 && deck.length <= 5);
+  assert.equal(deck[0].opening.id, 1);
   assert.equal(previewCalls, 1);
 });
 
-test('opening previews select a concrete reusable clip once per card with bounded metadata calls', async () => {
+test('template previews need a usable opening and three distinct companions within two catalog pages', async () => {
   const providers = load('src/lib/stockProviders.ts');
   const calls = [];
+  const fixture = (provider, id, image) => ({ provider, id, image });
+  const image = (provider, id) => provider === 'pexels' ? `https://images.pexels.com/opening-${id}.jpg` : `https://cdn.pixabay.com/opening-${id}.jpg`;
   const openings = load('src/lib/quickTemplateOpenings.ts', {
     './stockProviders': providers,
     './sourceProcessing': { async readStockReuseBlocked() { return new Set(['pexels:8']); } },
     './automaticStockReel': {
+      AUTOMATIC_STOCK_REEL_MIN_SOURCES: 4,
       automaticStockChoices(videos, query, blocked) { return videos.filter(video => !blocked.has(`${video.provider}:${video.id}`)); },
-      automaticStockCompanions(video) { return video.related ? [1, 2, 3] : []; },
+      automaticStockCompanions(video, videos, query, recent, blocked) {
+        const anchor = `${video.provider}:${video.id}`;
+        const eligible = videos.map(item => `${item.provider}:${item.id}`);
+        return [...new Set(eligible)].filter(id => id !== anchor && !blocked.has(id));
+      },
     },
     './naturalStock': {
       configuredStock: () => ({ pexels: true, pixabay: true, commons: true }),
       trustedStockUrl(url) { if (!url.startsWith('https://images.pexels.com/') && !url.startsWith('https://cdn.pixabay.com/')) throw Error('untrusted'); return url; },
       async searchNaturalStockPage(provider, query) {
         calls.push([provider, query]);
-        if (query === 'No match') return { videos: [] };
-        return provider === 'pexels'
-          ? { videos: [
-            { provider, id: 8, image: 'https://images.pexels.com/blocked.jpg', related: true },
-            { provider, id: 9, image: 'https://other.example/untrusted.jpg', related: true },
-            { provider, id: 10, image: 'https://images.pexels.com/opening-10.jpg' },
-          ] }
-          : { videos: [{ provider, id: 11, image: 'https://cdn.pixabay.com/opening-11.jpg', related: true }] };
+        if (query === 'Too few') return { videos: provider === 'pexels' ? [fixture(provider, 21, image(provider, 21)), fixture(provider, 22), fixture(provider, 22), fixture(provider, 8)] : [] };
+        if (query === 'River') return { videos: [fixture(provider, 30, image(provider, 30)), fixture(provider, 31), fixture(provider, 32), fixture(provider, 33)] };
+        return { videos: provider === 'pexels' ? [
+          fixture(provider, 8, image(provider, 8)), fixture(provider, 9, 'https://other.example/untrusted.jpg'),
+          fixture(provider, 10, image(provider, 10)), fixture(provider, 12),
+        ] : [fixture(provider, 11, image(provider, 11))] };
       },
     },
   });
-  assert.deepEqual(plain(await openings.quickTemplateOpenings([{ query: 'Owl in a tree' }, { query: 'Panda climbing' }, { query: 'No match' }], new AbortController().signal)), [
-    { query: 'Owl in a tree', opening: { provider: 'pixabay', id: 11, image: 'https://cdn.pixabay.com/opening-11.jpg' } },
-    { query: 'Panda climbing', opening: { provider: 'pexels', id: 10, image: 'https://images.pexels.com/opening-10.jpg' } },
-    { query: 'No match' },
+  assert.deepEqual(plain(await openings.quickTemplateOpenings([{ query: 'Owl in a tree' }, { query: 'Panda climbing' }, { query: 'Too few' }, { query: 'River' }], new AbortController().signal)), [
+    { query: 'Owl in a tree', opening: { provider: 'pexels', id: 10, image: image('pexels', 10) } },
+    { query: 'Panda climbing', opening: { provider: 'pixabay', id: 11, image: image('pixabay', 11) } },
+    { query: 'River', opening: { provider: 'pexels', id: 30, image: image('pexels', 30) } },
   ]);
-  assert.equal(calls.length, 6);
+  assert.equal(calls.length, 7);
+  assert.deepEqual(calls.filter(([, query]) => query === 'River'), [['pexels', 'River']]);
   assert.equal(calls.filter(([provider]) => provider === 'commons').length, 0);
+  const aborted = new AbortController(); aborted.abort();
+  assert.deepEqual(plain(await openings.quickTemplateOpenings([{ query: 'River' }], aborted.signal)), []);
+  assert.equal(calls.length, 7);
 });

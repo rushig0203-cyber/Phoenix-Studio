@@ -2,6 +2,7 @@ import { CONTENT_IDEAS, type ContentIdea, type SuggestionContext, type Suggestio
 
 export const FOOTAGE_SUGGESTION_STORAGE_KEY = "phoenix-footage-suggestions-v1";
 export const FOOTAGE_SUGGESTION_COUNT = 6;
+export const QUICK_TEMPLATE_COUNT = 5;
 export const FOOTAGE_SUGGESTION_REFRESH_MS = 24 * 60 * 60 * 1000;
 export const FOOTAGE_SUGGESTION_REFRESH_AT_KEY = "phoenix-footage-suggestion-next-refresh-v2";
 
@@ -121,6 +122,53 @@ const ideas: ContentIdea[] = [...CONTENT_IDEAS.filter(idea => idea.workflow === 
   const title = `${country} ${subject}`;
   return { id: `footage-${country.toLowerCase()}-${subject}`, category: "Places & travel", title, query: title, workflow: "stock-reel" as const };
 }))];
+// Each title is also the catalog query the card submits. The angle describes
+// the proposed edit, so it never turns an unverified action into a footage claim.
+const templateMoments: Array<{ idea: ContentIdea; group: number; angle: string }> = ([
+  [0, "Lion cubs", "Lead with the cubs interacting, then widen to their surroundings."],
+  [0, "Cheetah walking", "Start where the cheetah's spotted coat and stride are easy to see."],
+  [0, "Chameleon climbing", "Open close on the chameleon's grip as it moves along a branch."],
+  [0, "Seal swimming", "Follow the seals through the water from the clearest opening view."],
+  [0, "Squirrel eating", "Open close enough to see what the squirrel is doing with its paws."],
+  [0, "Otter swimming", "Lead with the otter in motion and keep the following shots on the water."],
+  [0, "Elephant bathing", "Start at water level with the elephants, then show the splashes."],
+  [0, "Hummingbird feeding", "Open as the hummingbird hovers near a flower."],
+  [0, "Zebra grazing", "Begin on the zebras and show their stripes as they move through the grass."],
+  [0, "Penguin walking", "Open close enough to read the penguin's walk before widening out."],
+  [0, "Panda eating", "Begin close on the panda handling its food."],
+  [0, "Giraffe feeding", "Frame the giraffe's head and the leaves together in the opening."],
+  [0, "Turtle swimming", "Lead with a clear underwater view of the turtle in motion."],
+  [0, "Duck preening", "Open with the duck's beak and feathers filling the shot."],
+  [0, "Flamingo feeding", "Frame the bird and the water together so the feeding movement reads immediately."],
+  [0, "Butterfly feeding", "Start close on the butterfly at a flower and keep the surrounding scene consistent."],
+  [0, "Bee pollinating", "Open close on the bee among the petals."],
+  [0, "Fox walking", "Open with an unobstructed view of the fox as it moves."],
+  [1, "Tidal pools", "Start at the water's edge and follow the change in one rocky pool."],
+  [1, "Ocean waves", "Lead with one wave breaking and carry that movement through the reel."],
+  [1, "Forest sunlight", "Begin with light through the trees and stay in the same woodland atmosphere."],
+  [1, "Snowfall", "Make the falling flakes visible in the opening, then show their surroundings."],
+  [1, "Mountain stream", "Start close to the current and follow the direction of the water."],
+  [1, "Forest waterfall", "Put the falling water in the first shot and keep the rest around that landscape."],
+  [1, "Coral reef", "Begin below the surface with the reef filling the frame."],
+  [1, "Aurora", "Open with the brightest part of the sky and keep one night setting."],
+  [1, "Wildflowers", "Start close enough to see the movement of the flowers, then reveal the field."],
+  [1, "Sea stacks", "Begin with the rock formations visible and hold the same coastal setting."],
+  [2, "Mountain lake", "Reveal the lake early, then move between the shoreline and surrounding peaks."],
+  [2, "Coastal road", "Put the road and coastline in the same opening, then follow the route."],
+  [2, "Swiss railway", "Open with the train in view and keep the journey tied to source-supported scenery."],
+  [2, "Alpine village", "Show the village and mountain setting in the same opening."],
+  [2, "Coastal cliffs", "Start with the cliff edge and water in one readable shot."],
+  [3, "Steam train", "Open with a clear view of the engine and use shots from a consistent rail setting."],
+  [3, "Forest train", "Place the train in the first shot and keep the wooded route consistent."],
+] as const).map(([group, title, angle]) => {
+  const category = ["Animals & everyday moments", "Nature & wildlife", "Places & travel", "Movement & outdoors"][group];
+  const idea = ideas.find(candidate => candidate.title === title)
+    ?? { id: `moment-${title.toLowerCase().replace(/\s+/g, "-")}`, category, title, query: title, workflow: "stock-reel" as const };
+  return { idea, group, angle };
+});
+const momentsById = new Map(templateMoments.map(moment => [moment.idea.id, moment]));
+const templateIdeas = templateMoments.map(moment => moment.idea);
+const completedMomentWindow = 30 * FOOTAGE_SUGGESTION_REFRESH_MS;
 // Balance each visible batch; a long country list must not crowd out wildlife.
 const animals = new Set(["Birds", "Butterflies", "Cats", "Dogs", "Horses", ...extraTopics[2].titles]);
 const places = new Set(extraTopics[0].titles);
@@ -137,7 +185,8 @@ for (const idea of ideas) {
 }
 // Legacy IDs stay in `ideas` for saved history and manual lookup. The default
 // suggestions stay within the visual subjects supported by this account.
-const rejectedSuggestions = /\b(?:class\w*|english|skate\w*|draw\w*|sketch\w*)\b/i;
+const rejectedTopicWords = /\b(?:class\w*|english|skat(?:e\w*|ing)|draw\w*|sketch\w*)\b/gi;
+const rejectedSuggestions = new RegExp(rejectedTopicWords.source, "i");
 const suggestionPools = pools.slice(0, 5).map(pool => pool.filter(idea => !rejectedSuggestions.test(`${idea.title} ${idea.query}`)));
 const gcd = (a: number, b: number): number => b ? gcd(b, a % b) : a;
 const cursorLimit = suggestionPools.reduce((period, pool) => period / gcd(period, pool.length) * pool.length, 1) * FOOTAGE_SUGGESTION_COUNT;
@@ -155,8 +204,8 @@ export function stockFootageSuggestions(cursor = 0): ContentIdea[] {
   if (extra) picked.push(extra);
   return picked;
 }
-export function stockTopicPool(): ContentIdea[] { return [...ideas]; }
-const byId = new Map(ideas.map(idea => [idea.id, idea]));
+const byId = new Map([...ideas, ...templateIdeas].map(idea => [idea.id, idea]));
+export function stockTopicPool(): ContentIdea[] { return [...byId.values()]; }
 type SuggestionStorage = Pick<Storage, "getItem" | "setItem">;
 function storedFootageSuggestions(storage: SuggestionStorage, fallbackCursor = 0) {
   let cursor = validCursor(fallbackCursor) ? fallbackCursor : 0;
@@ -218,21 +267,25 @@ function subjectKey(value: string) {
 }
 const ideaGroup = new Map(pools.flatMap((pool, group) => pool.map(idea => [idea.id, group] as const)));
 const hash = (value: string) => [...value].reduce((result, character) => (result * 31 + character.charCodeAt(0)) >>> 0, 0);
-function mentionedSubjects(value: string) {
+function mentionedSubjects(value: string, choices: ContentIdea[], key: (value: string) => string) {
   const phrase = ` ${subjectPhrase(value)} `;
-  return ideas.filter(idea => phrase.includes(` ${subjectPhrase(idea.query)} `)).map(idea => subjectKey(idea.query));
+  return choices.filter(idea => phrase.includes(` ${subjectPhrase(idea.query)} `)).map(idea => key(idea.query));
 }
 
 /** Relevance comes from saved content, not a generic rotating country list or an extra model call. */
-export function personalizedStockSuggestions(context: SuggestionContext, cursor = 0, seen: string[] = []): { ideas: Array<ContentIdea & SuggestionReason>; nextCursor: number } {
+export function personalizedStockSuggestions(context: SuggestionContext, cursor = 0, seen: string[] = [], quickTemplates = false): { ideas: Array<ContentIdea & SuggestionReason>; nextCursor: number } {
   const safeCursor = Number.isSafeInteger(cursor) && cursor >= 0 && cursor < 1_000_000 ? cursor : 0;
   const period = Math.floor(context.now / FOOTAGE_SUGGESTION_REFRESH_MS);
   const recent = context.recent.filter(record => record.workflow === "stock-reel" && !record.news).slice(0, 120);
-  const blocked = new Set(recent.flatMap(record => [subjectKey(record.title), ...mentionedSubjects(`${record.title} ${record.observations.slice(0, 3).join(" ")}`)]));
+  const choices = quickTemplates ? templateIdeas : ideas;
+  const key = quickTemplates ? subjectPhrase : subjectKey;
+  const completed = quickTemplates ? recent.filter(record => context.now - Date.parse(record.createdAt) < completedMomentWindow) : recent;
+  const blocked = new Set(completed.flatMap(record => [key(record.title), ...mentionedSubjects(quickTemplates ? record.title
+    : `${record.title} ${record.observations.slice(0, 3).join(" ")}`, choices, key)]));
   const lastShown = new Map<string, number>();
-  seen.slice(-48).forEach((id, index) => {
+  seen.slice(quickTemplates ? -15 : -48).forEach((id, index) => {
     const idea = byId.get(id);
-    if (idea) lastShown.set(subjectKey(idea.query), index);
+    if (idea) lastShown.set(key(idea.query), index);
   });
   const feedback = new Map(context.feedback.slice(0, 120).map(record => [record.reviewId, record]));
   const rankingHistory = recent.some(record => record.posted)
@@ -241,7 +294,7 @@ export function personalizedStockSuggestions(context: SuggestionContext, cursor 
   const topicScores = new Map<string, number>(), measuredTopics = new Set<string>();
   function addTopicEvidence(text: string, weight: number, measuredEvidence = false) {
     const words = new Set(subjectPhrase(text).split(" ").filter(Boolean));
-    for (const idea of ideas) {
+    for (const idea of choices) {
       const topic = subjectPhrase(idea.query), parts = topic.split(" ").filter(Boolean);
       const coverage = parts.length ? parts.filter(part => words.has(part)).length / parts.length : 0;
       if (coverage < 1) continue;
@@ -253,7 +306,7 @@ export function personalizedStockSuggestions(context: SuggestionContext, cursor 
     const age = Math.max(0, (context.now - Date.parse(record.createdAt)) / 86_400_000);
     const weight = Number.isFinite(age) ? (record.posted ? 8 : 4) / (1 + age / 15) : 0;
     const literal = subjectWords(`${record.title} ${record.observations.slice(0, 3).join(" ")}`)
-      .replace(/\b(?:class\w*|english|skate\w*|draw\w*|sketch\w*)\b/g, " ");
+      .replace(rejectedTopicWords, " ");
     const review = feedback.get(record.reviewId);
     const approved = review?.decision === "keep" && review.storyRating >= 3 && review.visualRating >= 3;
     addTopicEvidence(`${record.title} ${record.observations.slice(0, 3).join(" ")}`, weight + (approved ? 4 : 0));
@@ -268,17 +321,28 @@ export function personalizedStockSuggestions(context: SuggestionContext, cursor 
     addTopicEvidence(preference.topic, Math.min(4, preference.evidenceCount), true);
     familyCues.forEach((cue, group) => { if (cue.test(subjectWords(preference.topic))) { scores[group] += Math.min(4, preference.evidenceCount); measured[group] += preference.evidenceCount; } });
   }
+  if (quickTemplates) {
+    const subjects = [...new Set((context.strongerStockSubjects || []).slice(0, 30).map(subjectPhrase))];
+    for (const group of [0, 1]) {
+      const positive = subjects.filter(subject => familyCues[group].test(subject)).length;
+      if (positive < 2) continue;
+      scores[group] += Math.min(4, positive);
+      measured[group] = Math.max(measured[group], positive);
+    }
+  }
   const hasProfile = scores.some(score => score > 0);
   const affinity = scores.map((score, group) => score + (group === 1 ? scores[0] * .35 : group === 2 ? scores[1] * .15 : 0)
     + [0.006, 0.005, 0.003, 0.004, 0.002, 0.001][group]);
   const supportedGroups = new Set<number>(hasProfile
     ? scores.flatMap((score, group) => score > 0 ? [group] : [])
     : suggestionPools.flatMap((pool, group) => pool.length ? [group] : []));
-  const candidates = ideas.filter(idea => !rejectedSuggestions.test(`${idea.title} ${idea.query}`)
-      && supportedGroups.has(ideaGroup.get(idea.id)!)
-      && (ideaGroup.get(idea.id) !== 5 || (topicScores.get(subjectPhrase(idea.query)) || 0) > 0))
+  const groupFor = (idea: ContentIdea) => (quickTemplates ? momentsById.get(idea.id)?.group : ideaGroup.get(idea.id))!;
+  const candidates = choices
+    .filter(idea => !rejectedSuggestions.test(`${idea.title} ${idea.query}`)
+      && supportedGroups.has(groupFor(idea))
+      && (groupFor(idea) !== 5 || (topicScores.get(subjectPhrase(idea.query)) || 0) > 0))
     .filter(idea => !hasProfile || idea.title !== "Nature")
-    .map(idea => ({ idea, subject: subjectKey(idea.query), topic: subjectPhrase(idea.query), group: ideaGroup.get(idea.id)!, tie: hash(`${period}:${safeCursor}:${idea.id}`) }))
+    .map(idea => ({ idea, subject: key(idea.query), topic: subjectPhrase(idea.query), group: groupFor(idea), tie: hash(`${period}:${safeCursor}:${idea.id}`) }))
     .sort((a, b) => Number(measuredTopics.has(b.topic)) - Number(measuredTopics.has(a.topic))
       || (hasProfile ? affinity[b.group] - affinity[a.group] : 0)
       || (topicScores.get(b.topic) || 0) - (topicScores.get(a.topic) || 0) || a.tie - b.tie || a.idea.id.localeCompare(b.idea.id));
@@ -293,10 +357,11 @@ export function personalizedStockSuggestions(context: SuggestionContext, cursor 
     const perGroupLimit = Math.max(1, Math.ceil(FOOTAGE_SUGGESTION_COUNT / Math.max(1, variety)));
     while (selected.length < count) {
       const choice = available.find(candidate => {
-        const limit = hasProfile ? (primaryGroups.includes(candidate.group) ? Math.max(perGroupLimit, 3) : 1) : perGroupLimit;
+        const limit = quickTemplates ? (candidate.group < 2 ? 3 : 1)
+          : hasProfile ? (primaryGroups.includes(candidate.group) ? Math.max(perGroupLimit, 3) : 1) : perGroupLimit;
         return !usedSubjects.has(candidate.subject)
           && (usedGroups.get(candidate.group) || 0) < limit
-          && (usedGroups.size >= variety || !usedGroups.has(candidate.group))
+          && (quickTemplates || usedGroups.size >= variety || !usedGroups.has(candidate.group))
           && (!countryUsed || !candidate.subject.startsWith("country:"));
       });
       if (!choice) break;
@@ -306,16 +371,26 @@ export function personalizedStockSuggestions(context: SuggestionContext, cursor 
       countryUsed ||= choice.subject.startsWith("country:");
     }
   }
-  if (hasProfile) {
+  if (quickTemplates) {
+    const core = fresh.filter(candidate => candidate.group < 2);
+    const leadGroup = core.some(candidate => candidate.group === 0) ? 0 : 1;
+    pickFrom(core.filter(candidate => candidate.group === leadGroup), 2);
+    pickFrom(core.filter(candidate => candidate.group !== leadGroup), 3);
+    pickFrom(core, 3);
+    const target = Math.min(QUICK_TEMPLATE_COUNT, selected.length + 2);
+    pickFrom(fresh.filter(candidate => candidate.group >= 2), target);
+    pickFrom(core.filter(candidate => candidate.group === 1), target);
+  } else if (hasProfile) {
     // Start with areas the creator revisits; small incidental themes cannot
     // take half of the visible deck just to satisfy a variety quota.
     pickFrom(fresh.filter(candidate => primaryGroups.includes(candidate.group)), 3);
   }
-  pickFrom(fresh);
+  if (!quickTemplates) pickFrom(fresh);
   const exploration = ["A fresh wildlife subject with one consistent setting.", "Explore a different natural setting and visual thread.", "A new place to explore with source-supported footage.", "Follow one journey or outdoor activity to its natural ending.", "A visual change of pace using related buildings and details.", "A fresh subject from a visual theme in your recent reels."];
   return { ideas: selected.map(({ idea, topic, group }) => ({ ...idea,
     basis: measuredTopics.has(topic) || measured[group] ? "observed-response" as const : kept[group] ? "owner-feedback" as const : scores[group] > 0 ? "recent-content" as const : "explore" as const,
-    reason: measuredTopics.has(topic) ? "Related to subjects in your measured Instagram results, with a different filmable scene."
+    reason: quickTemplates ? momentsById.get(idea.id)!.angle
+      : measuredTopics.has(topic) ? "Related to subjects in your measured Instagram results, with a different filmable scene."
       : measured[group] ? `Try a new ${familyNames[group]} angle related to your measured Instagram results.`
       : kept[group] ? `Related to ${familyNames[group]} reels you kept, with a different subject.`
         : posted[group] ? `Related to your posted ${familyNames[group]} reels, with a fresh subject.`
