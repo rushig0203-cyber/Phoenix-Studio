@@ -1,0 +1,38 @@
+name: Phoenix Linux render check
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  public-footage:
+    if: github.repository == 'rushig0203-cyber/Phoenix-Studio' && github.event.repository.private == false
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    env:
+      PHOENIX_BUILD_DIR: .next-linux-render-check
+      PHOENIX_QUALITY_PROOF_DIR: ${{ runner.temp }}/phoenix-public-quality-linux-arm64
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.19.0'
+      - name: Prepare the isolated ARM64 renderer
+        run: |
+          node -e "if (process.platform !== 'linux' || process.arch !== 'arm64') process.exit(1)"
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          npm ci --legacy-peer-deps --no-audit --no-fund
+          mkdir -p "$PHOENIX_BUILD_DIR/server"
+          printf '%s\n' "$GITHUB_SHA" > "$PHOENIX_BUILD_DIR/BUILD_ID"
+          node -e "require('./scripts/compile-worker.cjs').compileWorker(process.cwd(), process.env.PHOENIX_BUILD_DIR).catch(error => { console.error(error.message); process.exitCode = 1; })"
+      - name: Render and decode a licensed public-footage reel
+        run: |
+          export PHOENIX_FFMPEG_PATH="$(command -v ffmpeg)"
+          export PHOENIX_FFPROBE_PATH="$(command -v ffprobe)"
+          node --max-old-space-size=192 scripts/verify-public-stock-quality.cjs

@@ -23,8 +23,8 @@ const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'phoenix-public-footage-')
 assert.equal(path.dirname(fs.realpathSync(scratch)), fs.realpathSync(os.tmpdir()));
 process.chdir(scratch); // Resolve every runtime store only inside this fixture.
 fs.cpSync(path.join(project,'assets/music/lofi-cc0-v1'),path.join(scratch,'assets/music/lofi-cc0-v1'),{recursive:true});
-const ffmpeg = path.join(project, 'node_modules/@ffmpeg-installer/win32-x64/ffmpeg.exe');
-const ffprobe = path.join(project, 'node_modules/@ffprobe-installer/win32-x64/ffprobe.exe');
+const ffmpeg = process.env.PHOENIX_FFMPEG_PATH || require('@ffmpeg-installer/ffmpeg').path;
+const ffprobe = process.env.PHOENIX_FFPROBE_PATH || require('@ffprobe-installer/ffprobe').path;
 process.env.PHOENIX_FFMPEG_PATH = ffmpeg; process.env.PHOENIX_FFPROBE_PATH = ffprobe;
 const runtime = require('./worker-runtime.cjs').compiledRuntime(project, process.env.PHOENIX_BUILD_DIR);
 const load = runtime.load;
