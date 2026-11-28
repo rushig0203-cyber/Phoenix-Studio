@@ -117,8 +117,12 @@ function Confirm-PhoenixSelectedRelease([string]$Root, [string]$Node, [string]$S
     if ($currentSelection -ne $Selected -or $currentHealth.build -ne $currentSelection) { throw 'The installed and running release still differ. Reopen Phoenix after the current update finishes; no older release is being reported as latest.' }
 }
 
+function Assert-PhoenixStartupWindow {
+    if ($DesktopSessionToken -and -not (Test-PhoenixDesktopSessionActive $phoenixRoot $DesktopSessionToken)) { throw 'Phoenix startup cancelled because the app window closed or its session changed.' }
+}
+
 function Start-PhoenixService([string]$Name, [string]$Executable, [string[]]$Arguments, [string]$Directory) {
-    if ($DesktopSessionToken -and -not (Test-PhoenixDesktopSessionActive $phoenixRoot $DesktopSessionToken)) { throw 'Desktop recovery cancelled because the app window closed or its session changed.' }
+    Assert-PhoenixStartupWindow
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
     $process = Start-Process -FilePath $Executable -ArgumentList $Arguments -WorkingDirectory $Directory -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $phoenixStorage "$Name-$stamp.log") -RedirectStandardError (Join-Path $phoenixStorage "$Name-$stamp-error.log")
     try { $process.PriorityClass = 'BelowNormal' } catch { }
@@ -130,6 +134,36 @@ function Start-PhoenixService([string]$Name, [string]$Executable, [string[]]$Arg
     }
     Write-Output "$Name started (PID $($process.Id))."
     return $process
+}
+
+function Start-PhoenixRenderDependencies {
+    Assert-PhoenixStartupWindow
+    $warnings = @()
+    if ($phoenixNeedsOllama -and -not (Test-PhoenixServiceHttp 'http://127.0.0.1:11434/api/tags' 'ollama')) {
+        $ollamaProcess = $null
+        $ollama = Get-Command ollama.exe -ErrorAction SilentlyContinue
+        if (-not (Test-PhoenixPort 11434)) {
+            if ($ollama) { $ollamaProcess = @(Start-PhoenixService 'ollama' $ollama.Source @('serve') $phoenixRoot) | Where-Object { $_ -is [Diagnostics.Process] } | Select-Object -Last 1 }
+            else { $warnings += 'Ollama was not found. AI writing needs the free local Ollama installation.' }
+        }
+        if (-not (Wait-PhoenixService 'http://127.0.0.1:11434/api/tags' 'ollama' $ollamaProcess 30 -CheckWindow ${function:Assert-PhoenixStartupWindow})) { $warnings += 'Ollama did not become ready. Check storage/ollama-*-error.log. An existing port owner was not stopped.' }
+    }
+
+    $rendererHealth = $phoenixConfig.backendUrl + '/openapi.json'
+    if (-not (Test-PhoenixServiceHttp $rendererHealth 'renderer')) {
+        $backend = if ($phoenixConfig.backendDirectory) { $phoenixConfig.backendDirectory } else { Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'MoneyPrinterTurbo' }
+        $python = Join-Path $backend '.venv\Scripts\python.exe'
+        $main = Join-Path $backend 'main.py'
+        $rendererProcess = $null
+        if (Test-PhoenixPort $phoenixConfig.backendPort) {
+            $warnings += 'The renderer port is occupied but is not a compatible Phoenix renderer. No second server was started and no process was stopped.'
+        } elseif ((Test-Path -LiteralPath $python) -and (Test-Path -LiteralPath $main)) {
+            $rendererProcess = @(Start-PhoenixService 'stock-renderer' $python @('-X', 'utf8', ('"' + $main + '"')) $backend) | Where-Object { $_ -is [Diagnostics.Process] } | Select-Object -Last 1
+        } else { $warnings += 'Stock renderer was not found. Set PHOENIX_MPT_DIR to your MoneyPrinterTurbo folder; uploaded-video tools remain available.' }
+        if (-not (Wait-PhoenixService $rendererHealth 'renderer' $rendererProcess 45 -CheckWindow ${function:Assert-PhoenixStartupWindow})) { $warnings += 'MoneyPrinterTurbo did not become ready with the Phoenix artifact protocol. Check storage/stock-renderer-*-error.log and its configured port. Stock creation is not ready.' }
+    }
+
+    return $warnings
 }
 
 try {
@@ -191,29 +225,7 @@ try {
     $env:PHOENIX_TRANSCRIBE_THREADS = '1'
     $env:PHOENIX_STUDIO_ROOT = $phoenixRoot
 
-    if ($phoenixNeedsOllama -and -not (Test-PhoenixServiceHttp 'http://127.0.0.1:11434/api/tags' 'ollama')) {
-        $ollamaProcess = $null
-        $ollama = Get-Command ollama.exe -ErrorAction SilentlyContinue
-        if (-not (Test-PhoenixPort 11434)) {
-            if ($ollama) { $ollamaProcess = @(Start-PhoenixService 'ollama' $ollama.Source @('serve') $phoenixRoot) | Where-Object { $_ -is [Diagnostics.Process] } | Select-Object -Last 1 }
-            else { $phoenixWarnings += 'Ollama was not found. AI writing needs the free local Ollama installation.' }
-        }
-        if (-not (Wait-PhoenixService 'http://127.0.0.1:11434/api/tags' 'ollama' $ollamaProcess 30)) { $phoenixWarnings += 'Ollama did not become ready. Check storage/ollama-*-error.log. An existing port owner was not stopped.' }
-    }
-
-    $rendererHealth = $phoenixConfig.backendUrl + '/openapi.json'
-    if (-not (Test-PhoenixServiceHttp $rendererHealth 'renderer')) {
-        $backend = if ($phoenixConfig.backendDirectory) { $phoenixConfig.backendDirectory } else { Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'MoneyPrinterTurbo' }
-        $python = Join-Path $backend '.venv\Scripts\python.exe'
-        $main = Join-Path $backend 'main.py'
-        $rendererProcess = $null
-        if (Test-PhoenixPort $phoenixConfig.backendPort) {
-            $phoenixWarnings += 'The renderer port is occupied but is not a compatible Phoenix renderer. No second server was started and no process was stopped.'
-        } elseif ((Test-Path -LiteralPath $python) -and (Test-Path -LiteralPath $main)) {
-            $rendererProcess = @(Start-PhoenixService 'stock-renderer' $python @('-X', 'utf8', ('"' + $main + '"')) $backend) | Where-Object { $_ -is [Diagnostics.Process] } | Select-Object -Last 1
-        } else { $phoenixWarnings += 'Stock renderer was not found. Set PHOENIX_MPT_DIR to your MoneyPrinterTurbo folder; uploaded-video tools remain available.' }
-        if (-not (Wait-PhoenixService $rendererHealth 'renderer' $rendererProcess 45)) { $phoenixWarnings += 'MoneyPrinterTurbo did not become ready with the Phoenix artifact protocol. Check storage/stock-renderer-*-error.log and its configured port. Stock creation is not ready.' }
-    }
+    if ($NoBrowser -or $ServicesOnly) { $phoenixWarnings += @(Start-PhoenixRenderDependencies) }
 
     # npm run dev uses this before launching its website and Lumina worker.
     if ($ServicesOnly) {
@@ -254,6 +266,41 @@ try {
     # Do not overwrite them with this launcher's pre-activation process list.
     $script:phoenixOwnedServices = @(Read-PhoenixOwnedServices $phoenixOwnershipFile)
 
+    # A verified dashboard can open while the renderer and manager warm up.
+    if (-not $NoBrowser -and $phoenixReuseBrowser) {
+        $DesktopSessionToken = (Start-PhoenixDesktopGuardian $phoenixRoot $phoenixReuseBrowser).token
+        Write-Output 'Phoenix app window is open. Its desktop guardian was refreshed.'
+    } elseif (-not $NoBrowser) {
+        $browsers = @(
+            (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'),
+            (Join-Path ${env:ProgramFiles(x86)} 'Google\Chrome\Application\chrome.exe'),
+            (Join-Path $env:LOCALAPPDATA 'Google\Chrome\Application\chrome.exe'),
+            (Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe')
+        )
+        $browser = $browsers | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        if ($browser) {
+            # The isolated profile makes closing Phoenix observable without
+            # inspecting or stopping any personal Chrome/Edge tabs.
+            $profile = Join-Path $phoenixStorage 'desktop-browser-profile'
+            $desktop = Start-Process -FilePath $browser -ArgumentList @(("--user-data-dir=`"$profile`""), "--app=$phoenixUrl", '--no-first-run', '--no-default-browser-check', '--disable-background-mode', '--disable-extensions', '--disable-session-crashed-bubble') -WindowStyle Normal -PassThru
+            $browserIdentity = $null
+            for ($browserAttempt = 0; $browserAttempt -lt 20 -and -not $browserIdentity; $browserAttempt++) {
+                $browserCim = Get-CimInstance Win32_Process -Filter "ProcessId = $($desktop.Id)" -ErrorAction SilentlyContinue
+                if ($browserCim -and $browserCim.CommandLine.Contains($profile)) { $browserIdentity = Get-PhoenixProcessIdentity $browserCim 'desktop-browser' }
+                if (-not $browserIdentity) { Start-Sleep -Milliseconds 150 }
+            }
+            if ($browserIdentity) {
+                $DesktopSessionToken = (Start-PhoenixDesktopGuardian $phoenixRoot $browserIdentity).token
+                Write-Output 'Closing the Phoenix app window stops its owned services and releases memory. Saved jobs resume next time. Previously running services with unknown ownership are preserved.'
+            } else { $phoenixWarnings += 'The app browser ownership could not be verified. Automatic shutdown is disabled; services were left running.' }
+        } else {
+            Start-Process $phoenixUrl
+            $phoenixWarnings += 'A supported Chrome/Edge app window was not found. Closing an ordinary browser tab cannot safely stop services; Phoenix remains running.'
+        }
+    }
+    if (-not $NoBrowser) { $phoenixWarnings += @(Start-PhoenixRenderDependencies) }
+    Assert-PhoenixStartupWindow
+
     $workerFile = Join-Path $phoenixRoot 'run-worker.js'
     $knownWorkerId = 0
     try { $knownWorkerId = (Get-Content -LiteralPath (Join-Path $phoenixStorage 'worker-heartbeat.json') -Raw | ConvertFrom-Json).pid } catch { }
@@ -266,7 +313,7 @@ try {
         $workerProcess = $workerStart | Where-Object { $_ -is [Diagnostics.Process] } | Select-Object -Last 1
         if ($workerProcess) {
             Write-Output 'Lumina is loading. Waiting for its ready heartbeat; no duplicate worker will be started.'
-            $workerReady = Wait-PhoenixWorker (Join-Path $phoenixStorage 'worker-heartbeat.json') $workerProcess.Id $workerProcess 90
+            $workerReady = Wait-PhoenixWorker (Join-Path $phoenixStorage 'worker-heartbeat.json') $workerProcess.Id $workerProcess 90 -CheckWindow ${function:Assert-PhoenixStartupWindow}
             $workerProcess.Refresh()
         }
         if (-not $workerProcess -or $workerProcess.HasExited) {
@@ -289,41 +336,17 @@ try {
     elseif ($phoenixNeedsOllama) { Write-Output 'Phoenix Studio, Lumina manager, Ollama and MoneyPrinterTurbo are ready. Existing services were reused.' }
     else { Write-Output "Phoenix Studio, Lumina manager and MoneyPrinterTurbo are ready. $($phoenixConfig.writerProvider) writing is selected; verify its setup in Studio health. Existing services were reused." }
 
-    if (-not $NoBrowser -and $phoenixReuseBrowser) {
-        Start-PhoenixDesktopGuardian $phoenixRoot $phoenixReuseBrowser | Out-Null
-        Write-Output 'Phoenix services are ready in the existing app window. Its desktop guardian was refreshed.'
-    } elseif (-not $NoBrowser) {
-        $browsers = @(
-            (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'),
-            (Join-Path ${env:ProgramFiles(x86)} 'Google\Chrome\Application\chrome.exe'),
-            (Join-Path $env:LOCALAPPDATA 'Google\Chrome\Application\chrome.exe'),
-            (Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe')
-        )
-        $browser = $browsers | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-        if ($browser) {
-            # The isolated profile makes closing Phoenix observable without
-            # inspecting or stopping any personal Chrome/Edge tabs.
-            $profile = Join-Path $phoenixStorage 'desktop-browser-profile'
-            $desktop = Start-Process -FilePath $browser -ArgumentList @(("--user-data-dir=`"$profile`""), "--app=$phoenixUrl", '--no-first-run', '--no-default-browser-check', '--disable-background-mode', '--disable-extensions', '--disable-session-crashed-bubble') -WindowStyle Normal -PassThru
-            $browserIdentity = $null
-            for ($browserAttempt = 0; $browserAttempt -lt 20 -and -not $browserIdentity; $browserAttempt++) {
-                $browserCim = Get-CimInstance Win32_Process -Filter "ProcessId = $($desktop.Id)" -ErrorAction SilentlyContinue
-                if ($browserCim -and $browserCim.CommandLine.Contains($profile)) { $browserIdentity = Get-PhoenixProcessIdentity $browserCim 'desktop-browser' }
-                if (-not $browserIdentity) { Start-Sleep -Milliseconds 150 }
-            }
-            if ($browserIdentity) {
-                Start-PhoenixDesktopGuardian $phoenixRoot $browserIdentity | Out-Null
-                Write-Output 'Closing the Phoenix app window stops its owned services and releases memory. Saved jobs resume next time. Previously running services with unknown ownership are preserved.'
-            } else { $phoenixWarnings += 'The app browser ownership could not be verified. Automatic shutdown is disabled; services were left running.' }
-        } else {
-            Start-Process $phoenixUrl
-            $phoenixWarnings += 'A supported Chrome/Edge app window was not found. Closing an ordinary browser tab cannot safely stop services; Phoenix remains running.'
-        }
-        if ($phoenixWarnings.Count) { (New-Object -ComObject WScript.Shell).Popup(($phoenixWarnings -join "`n`n"), 15, 'Phoenix Studio - optional services', 48) | Out-Null }
+    Assert-PhoenixStartupWindow
+    if (-not $NoBrowser -and $phoenixWarnings.Count) {
+        (New-Object -ComObject WScript.Shell).Popup(($phoenixWarnings -join "`n`n"), 15, 'Phoenix Studio - optional services', 48) | Out-Null
     }
     $phoenixWarnings | Write-Warning
     if ($phoenixWarnings.Count -and $NoBrowser) { exit 1 }
 } catch {
+    if (-not $NoBrowser -and $DesktopSessionToken -and -not (Test-PhoenixDesktopSessionActive $phoenixRoot $DesktopSessionToken)) {
+        Write-Output 'Phoenix app window closed during startup. Its desktop guardian handles cleanup.'
+        exit 0
+    }
     if (-not $NoBrowser) { (New-Object -ComObject WScript.Shell).Popup($_.Exception.Message, 0, 'Phoenix Studio could not start', 16) | Out-Null }
     Write-Error $_
     exit 1

@@ -27,9 +27,10 @@ function Test-PhoenixServiceHttp([string]$Url, [string]$Kind) {
     } catch { return $false }
 }
 
-function Wait-PhoenixService([string]$Url, [string]$Kind, $Process = $null, [int]$Seconds = 45) {
+function Wait-PhoenixService([string]$Url, [string]$Kind, $Process = $null, [int]$Seconds = 45, [scriptblock]$CheckWindow) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while ($timer.Elapsed.TotalSeconds -lt $Seconds) {
+        if ($CheckWindow) { & $CheckWindow }
         if (Test-PhoenixServiceHttp $Url $Kind) { return $true }
         if ($null -ne $Process) { $Process.Refresh(); if ($Process.HasExited) { return $false } }
         Start-Sleep -Milliseconds 750
@@ -46,11 +47,12 @@ function Test-PhoenixWorkerHeartbeat([string]$Path, [int]$WorkerId) {
     } catch { return $false }
 }
 
-function Wait-PhoenixWorker([string]$Path, [int]$WorkerId, $Process = $null, [int]$Seconds = 90) {
+function Wait-PhoenixWorker([string]$Path, [int]$WorkerId, $Process = $null, [int]$Seconds = 90, [scriptblock]$CheckWindow) {
     # Cold TypeScript imports can take longer than the former 45-second check on
     # a busy laptop. Wait for real readiness, never create a second worker.
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while ($timer.Elapsed.TotalSeconds -lt $Seconds) {
+        if ($CheckWindow) { & $CheckWindow }
         if ($null -ne $Process) { $Process.Refresh(); if ($Process.HasExited) { return $false } }
         if (Test-PhoenixWorkerHeartbeat $Path $WorkerId) { return $true }
         Start-Sleep -Milliseconds 500

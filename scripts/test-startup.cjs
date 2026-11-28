@@ -103,14 +103,34 @@ test('cold worker startup waits for a matching ready heartbeat, with bounded tim
     $exited | Add-Member -MemberType ScriptMethod -Name Refresh -Value {}
     if (Wait-PhoenixWorker 'fixture-heartbeat' 123 $exited 1) { throw 'Exited process falsely ready' }
     if ($script:checks -ne 0) { throw 'Exited worker was accepted from stale heartbeat' }
+    foreach ($wait in @(
+      { Wait-PhoenixWorker 'fixture-heartbeat' 123 $null 1 -CheckWindow { throw 'Window closed' } },
+      { Wait-PhoenixService 'http://localhost' 'renderer' $null 1 -CheckWindow { throw 'Window closed' } }
+    )) {
+      $closed = $false
+      try { & $wait | Out-Null } catch { if ($_.Exception.Message -ne 'Window closed') { throw }; $closed = $true }
+      if (-not $closed -or $script:checks -ne 0) { throw 'Wait continued after the app closed' }
+    }
     'cold startup checks passed'
   `;
   const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', code], { cwd: project, windowsHide: true, encoding: 'utf8', timeout: 15000 });
   assert.equal(result.status, 0, result.stderr); assert.match(result.stdout, /cold startup checks passed/);
   const launcher = fs.readFileSync(path.join(project, 'scripts/start-phoenix.ps1'), 'utf8');
   const startupHealth = fs.readFileSync(path.join(project, 'scripts/startup-health.ps1'), 'utf8');
-  assert.match(startupHealth, /function Wait-PhoenixWorker\([^\n]+\[int\]\$Seconds = 90\)/);
+  assert.match(startupHealth, /function Wait-PhoenixWorker\([^\n]+\[int\]\$Seconds = 90,/);
   assert.match(launcher, /Wait-PhoenixWorker[^\n]+90/);
+});
+
+test('desktop opens the verified dashboard before warming production services', () => {
+  const launcher = fs.readFileSync(path.join(project, 'scripts/start-phoenix.ps1'), 'utf8');
+  const headless = launcher.indexOf('if ($NoBrowser -or $ServicesOnly) { $phoenixWarnings += @(Start-PhoenixRenderDependencies) }');
+  const website = launcher.indexOf("Start-PhoenixService 'website'");
+  const release = launcher.indexOf('Confirm-PhoenixSelectedRelease $phoenixRoot');
+  const guardian = launcher.indexOf('$DesktopSessionToken = (Start-PhoenixDesktopGuardian $phoenixRoot $browserIdentity).token');
+  const renderer = launcher.indexOf('if (-not $NoBrowser) { $phoenixWarnings += @(Start-PhoenixRenderDependencies) }');
+  const worker = launcher.indexOf("Start-PhoenixService 'worker'");
+  const checkpoints = [headless, website, release, guardian, renderer, worker];
+  assert.ok(checkpoints[0] >= 0 && checkpoints.slice(1).every((point, index) => point > checkpoints[index]), checkpoints.join(', '));
 });
 test('compiled desktop workers use the verified smaller heap while legacy rollback keeps its allowance', {skip:process.platform!=='win32'}, () => {
   const os=require('node:os'),directory=fs.mkdtempSync(path.join(os.tmpdir(),'phoenix-worker-heap-'));
