@@ -905,7 +905,8 @@ export async function renderKidsVideo(
     if (song) {
       await run(ffmpeg, ["-y", "-hide_banner", "-loglevel", "error", ...FFMPEG_FILTER_RESOURCE_ARGS, "-threads", "1", "-i", songAudioPath(input.songAudioId!), ...(input.autoDuration ? [] : ["-t", String(requestedSeconds)]), "-vn", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", narration], { timeoutMs: voiceTimeoutMs });
     } else {
-      if (!input.voice || input.voice === "local-windows-voice") studioVoice = await synthesizeVoiceStudio(captions, narration, input.language);
+      // Book scenes use whole spoken passages with measured word onsets for short subtitles.
+      if (!bookScenes && (!input.voice || input.voice === "local-windows-voice")) studioVoice = await synthesizeVoiceStudio(captions, narration, input.language);
       if (!studioVoice && studioStory?.language === "Hindi") throw new Error("Install and enable the free VoiceStudio Hindi voice before rendering this Hindi story.");
       if (!studioVoice) await run(windowsPowerShell, voiceArgs, { timeoutMs: voiceTimeoutMs });
     }

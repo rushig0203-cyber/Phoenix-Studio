@@ -29,17 +29,18 @@ test('scene regrouping rejects changed text, partial phrases, invalid timing and
   assert.equal(regroupKidsPhraseCues(Array(251).fill('Bunny clapped.'),phrases),null);
 });
 
-test('story boundaries and book export use timed synthetic speech without replacing the book with a cartoon', {skip:process.platform!=='win32'}, async () => {
+test('book exports use measured Windows speech without loading VoiceStudio or the cartoon renderer', {skip:process.platform!=='win32'}, async () => {
   const fs=require('node:fs'),os=require('node:os');
   const previous=process.cwd(),directory=fs.mkdtempSync(path.join(os.tmpdir(),'phoenix-scene-timing-test-'));
   const savedFetch=global.fetch,environment=Object.fromEntries(['PHOENIX_KIDS_STOCK_BACKGROUNDS','PHOENIX_FFMPEG_PATH','PHOENIX_FFPROBE_PATH'].map(key=>[key,process.env[key]]));
   let studio,animation,savedVoice,savedAnimation;
-  const scenes=['Bunny said, “Look!”','Bear waited.'];let captured, sourceDuration=20;
+  const scenes=['Bunny said, “Look!”','Bear waited.'];let captured; const sourceDuration=20;
   try {
     process.chdir(directory);process.env.PHOENIX_KIDS_STOCK_BACKGROUNDS='0';
     process.env.PHOENIX_FFMPEG_PATH=path.join(previous,'node_modules','@ffmpeg-installer','win32-x64','ffmpeg.exe');
     process.env.PHOENIX_FFPROBE_PATH=path.join(previous,'node_modules','@ffprobe-installer','win32-x64','ffprobe.exe');
-    fs.mkdirSync(path.join(directory,'scripts'));fs.copyFileSync(path.join(previous,'scripts','synthesize-local-voice.ps1'),path.join(directory,'scripts','synthesize-local-voice.ps1'));
+    fs.mkdirSync(path.join(directory,'scripts'));
+    for (const script of ['synthesize-local-voice.ps1','speech-timing.cs']) fs.copyFileSync(path.join(previous,'scripts',script),path.join(directory,'scripts',script));
     global.fetch=async()=>{throw Error('Provider/network access is forbidden in the scene timing fixture');};
     studio=require('../src/lib/voiceStudio');animation=require('../src/lib/kidsAnimation');
     const {renderKidsVideo}=require('../src/lib/kidsRenderer');
@@ -62,22 +63,35 @@ test('story boundaries and book export use timed synthetic speech without replac
     assert.equal(timing.visualSceneTiming,'voicestudio-phrase-boundaries');
     assert.equal(timing.captionTiming,'voicestudio-phrase-boundaries');
 
-    sourceDuration=5.5;
+    studio.synthesizeVoiceStudio=async()=>{throw Error('Book export must work with VoiceStudio unavailable');};
     const {bookSceneCardSvg}=require('../src/lib/bookSceneCards');
     assert.doesNotMatch(bookSceneCardSvg('Read & learn','A <path> opens',720,1280,0),/<path> opens/);
     assert.match(bookSceneCardSvg('Read & learn','A <path> opens',720,1280,0),/A &lt;path&gt; opens/);
-    const bookScenes=scenes.map((narration,index)=>({title:['The call','The pause'][index],narration}));
+    const bookScenes=[
+      {title:'A lantern in the garden',narration:'The gardener raised a lantern and walked along the path. The wind moved the leaves.'},
+      {title:'The gate swings open',narration:'Beside the tall hedge, the gate swung open. She held it still until the wind died down.'},
+    ];
+    const narration=bookScenes.map(scene=>scene.narration);
     const result=await renderKidsVideo('book-timing-fixture',{
       topic:'The Long Night',creationType:'children-story',duration:60,autoDuration:true,
-      script:scenes.join(' '),bookScenes,publishingFormat:'youtube-short',
+      script:narration.join(' '),bookScenes,publishingFormat:'youtube-short',
     },async()=>{});
     const bookDir=path.dirname(result.file);
     assert.equal(result.visualMode,'book-scene-cards');
-    assert.ok(Math.abs(result.duration-5.5)<.12);
+    const bookTiming=JSON.parse(fs.readFileSync(path.join(bookDir,'audio-timing.json'),'utf8'));
+    assert.equal(bookTiming.captionTiming,'speech-engine-word-onsets');
+    assert.equal(bookTiming.visualSceneTiming,'speech-engine-word-onsets');
+    assert.ok(Math.abs(result.duration-bookTiming.sourceSeconds)<.12);
     assert.deepEqual(result.visualSources,[]);
     assert.deepEqual(result.hashtags,['#BookAdaptation','#Storytelling']);
-    assert.equal(fs.readFileSync(path.join(bookDir,'scenes.txt'),'utf8'),
-      "file 'book-scene-1.png'\nduration 1.000000000\nfile 'book-scene-2.png'\nduration 4.500000000\nfile 'book-scene-2.png'\n");
+    const bookTimeline=fs.readFileSync(path.join(bookDir,'scenes.txt'),'utf8');
+    const sceneDurations=[...bookTimeline.matchAll(/^duration (\d+\.\d+)$/gm)].map(match=>Number(match[1]));
+    const recorded=JSON.parse(fs.readFileSync(path.join(bookDir,'speech-timing.json'),'utf8'));
+    const measuredScenes=measuredKidsCaptionCues(narration,parseSpeechTiming(recorded),bookTiming.sourceSeconds,bookTiming.sourceSeconds);
+    assert.ok(measuredScenes);
+    assert.equal(sceneDurations.length,bookScenes.length);
+    assert.ok(Math.abs(sceneDurations[0]-measuredScenes[1].start)<.001);
+    assert.ok(Math.abs(sceneDurations.reduce((total,seconds)=>total+seconds,0)-bookTiming.sourceSeconds)<.001);
     assert.ok(!fs.existsSync(path.join(bookDir,'music.wav')));
     assert.ok(fs.statSync(path.join(bookDir,'clean.mp4')).size>0);
   } finally {
