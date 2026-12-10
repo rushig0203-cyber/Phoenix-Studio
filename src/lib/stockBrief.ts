@@ -19,8 +19,8 @@ export function stockVisualBrief(topic: string, script: string, supplied?: strin
   return terms.length ? terms : [visualWords(topic).slice(0, 4).join(" ") || topic.trim()];
 }
 
-export function stockScriptWordRange(duration: number, ownerScript = false, autoDuration = false) {
-  if (autoDuration) return { min: 25, max: 225 };
+export function stockScriptWordRange(duration: number, ownerScript = false, autoDuration = false, generatedNature = false) {
+  if (autoDuration) return { min: 25, max: generatedNature && !ownerScript ? 75 : 225 };
   if (ownerScript) return { min: Math.max(100, Math.round(duration * 2.35)), max: Math.max(120, Math.min(650, Math.round(duration * 3.1))) };
   return { min: Math.max(30, Math.round(duration * 1.9)), max: Math.max(40, Math.min(650, Math.round(duration * 2.5))) };
 }
@@ -29,9 +29,9 @@ export function stockScriptTargetWords(duration: number) {
   return Math.max(40, Math.min(600, Math.round(duration * 2.2)));
 }
 
-export function stockNarrationError(script: string, duration: number, ownerScript = false, autoDuration = false) {
+export function stockNarrationError(script: string, duration: number, ownerScript = false, autoDuration = false, generatedNature = false) {
   const words = script.match(/\b[\p{L}\p{N}'-]+\b/gu)?.length || 0;
-  const range = stockScriptWordRange(duration, ownerScript, autoDuration);
+  const range = stockScriptWordRange(duration, ownerScript, autoDuration, generatedNature);
   if (autoDuration) {
     return words >= range.min && words <= range.max && /[.!?]["'”’)]*$/.test(script.trim()) ? null
       : `Use ${range.min}–${range.max} words with a complete ending. Phoenix keeps your complete narration at a natural pace.`;

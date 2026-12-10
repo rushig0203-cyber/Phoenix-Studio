@@ -6,6 +6,8 @@ import { reviewRoot } from "./reviewFiles";
 import { requireSongAudio, songAudioPath } from "./songAudio";
 import { preparePixabayAnimationBackground, type PixabayAnimationCredit } from "./pixabayAnimation";
 import { prepareKidsAnimation, KIDS_ANIMATION_FPS, type KidsAnimationKind } from "./kidsAnimation";
+import { prepareBookSceneCards } from "./bookSceneCards";
+import type { BookScene } from "./bookAdaptation";
 import { isKrishnaStoryTopic, krishnaStoryPreset } from "./krishnaStory";
 import { getCreativeGuidance } from "./qualityManager";
 import { generateWritingModel, withWritingSession, isWritingWaitError, isWritingConfigurationError, writingModelIdentity } from "./writingModel";
@@ -32,6 +34,7 @@ export type KidsRenderInput = {
   scriptApproved?: boolean;
   scriptLocked?: boolean;
   sceneNarration?: string[];
+  bookScenes?: BookScene[];
   songMode?: "recording" | "local-ace" | "hosted-ace";
   songStyle?: string;
   songAudioId?: string;
@@ -64,7 +67,7 @@ export type KidsRenderResult = {
   width: number;
   height: number;
   format: "9:16" | "16:9";
-  visualMode: "pixabay-animation" | "procedural-cartoon";
+  visualMode: "pixabay-animation" | "procedural-cartoon" | "book-scene-cards";
   visualSources: PixabayAnimationCredit[];
   managerGuidance: CreativeGuidance;
 };
@@ -667,7 +670,7 @@ function assTimestamp(seconds: number) {
   return `${hours}:${String(minutes).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${String(fraction).padStart(2, "0")}`;
 }
 
-export function makeKidsCaptionAss(cues: CaptionCue[], width: number, height: number) {
+export function makeKidsCaptionAss(cues: CaptionCue[], width: number, height: number, bottom = false) {
   const fontSize = height > width ? 42 : 36;
   const verticalMargin = height > width ? 76 : 38;
   const devanagari = cues.some(cue => /\p{Script=Devanagari}/u.test(cue.text));
@@ -681,7 +684,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding
-Style: Caption,${font},${fontSize},&H00FFFFFF,&H000000FF,&H00152A3A,&H90000000,-1,0,0,0,100,100,0,0,3,2,0,8,42,42,${verticalMargin},1
+Style: Caption,${font},${fontSize},&H00FFFFFF,&H000000FF,&H00152A3A,&H90000000,-1,0,0,0,100,100,0,0,3,2,0,${bottom ? 2 : 8},42,42,${verticalMargin},1
 
 [Events]
 Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
@@ -694,6 +697,7 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
 }
 
 function hashtags(input: KidsRenderInput) {
+  if (input.bookScenes?.length) return ["#BookAdaptation", "#Storytelling"];
   const stop = new Set(["and", "the", "with", "from", "into"]);
   const topic = (input.topic.toLowerCase().match(/[a-z0-9]+/g) || [])
     .filter((word) => word.length > 2 && !stop.has(word))
@@ -754,7 +758,7 @@ export function kidsNarrationTiming(input: Pick<KidsRenderInput, "duration" | "a
 }
 
 /** Uses the recording unchanged in time; story correction is deliberately small. */
-export function kidsAudioFilter(narrationSeconds: number, targetSeconds: number, song: boolean) {
+export function kidsAudioFilter(narrationSeconds: number, targetSeconds: number, song: boolean, withMusic = true) {
   if (!Number.isFinite(narrationSeconds) || narrationSeconds <= 0 || !Number.isFinite(targetSeconds) || targetSeconds <= 0) {
     throw new Error("Audio timing needs valid measured audio and target durations.");
   }
@@ -763,7 +767,9 @@ export function kidsAudioFilter(narrationSeconds: number, targetSeconds: number,
     return `[1:a]atrim=duration=${targetSeconds},asetpts=N/SR/TB,loudnorm=I=-16:LRA=9:TP=-1.5[a]`;
   }
   const tempo = narrationSeconds === targetSeconds ? "" : `${boundedNarrationTempo(narrationSeconds, targetSeconds)},`;
-  return `[1:a]${tempo}apad,atrim=duration=${targetSeconds},asetpts=N/SR/TB,loudnorm=I=-15:LRA=7:TP=-1.5,apad[n];` +
+  const speech = `[1:a]${tempo}apad,atrim=duration=${targetSeconds},asetpts=N/SR/TB,loudnorm=I=-15:LRA=7:TP=-1.5`;
+  if (!withMusic) return `${speech},apad,atrim=duration=${targetSeconds}[a]`;
+  return `${speech},apad[n];` +
     `[2:a]atrim=duration=${targetSeconds},asetpts=N/SR/TB,loudnorm=I=-29:LRA=10:TP=-2,apad[m];` +
     // Bundled FFmpeg can discard a short loudnorm branch when amix observes its
     // EOF during buffered-sample flushing. Post-normalization padding keeps both
@@ -827,6 +833,10 @@ export async function renderKidsVideo(
   input: KidsRenderInput,
   onProgress: Progress
 ): Promise<KidsRenderResult> {
+  const bookScenes = input.bookScenes;
+  if (bookScenes && (!bookScenes.length || bookScenes.length > 8 || input.creationType === "children-song" || !input.autoDuration || !input.script?.trim())) {
+    throw new Error("The saved book adaptation needs its scene headings and finished narration. Reopen the draft.");
+  }
   if (!Number.isFinite(input.duration) || input.duration < 20 || input.duration > 210) {
     throw new Error("Children's video duration must be between 20 and 210 seconds.");
   }
@@ -850,30 +860,35 @@ export async function renderKidsVideo(
   await fs.mkdir(directory, { recursive: true });
   await fs.rm(output, { force: true });
 
-  const managerGuidance=await getCreativeGuidance(input.creationType);
+  const managerGuidance=await getCreativeGuidance(bookScenes ? "general" : input.creationType);
   const generatedSong = input.songMode === "local-ace" || input.songMode === "hosted-ace";
   await fs.writeFile(path.join(directory,"manager-guidance.json"),JSON.stringify(managerGuidance,null,2),"utf8");
-  await onProgress(8, input.songAudioId ? generatedSong ? "Preparing lyrics for the generated song" : "Preparing your recorded song lyrics" : `Planning a story with ${managerGuidance.feedbackCount} owner reviews`);
-  const script = await createContent(input,managerGuidance);
-  const preset = input.creationType === "children-story" ? krishnaStoryPreset(input.topic, input.language) : null;
+  await onProgress(8, bookScenes ? "Preparing the saved book adaptation" : input.songAudioId ? generatedSong ? "Preparing lyrics for the generated song" : "Preparing your recorded song lyrics" : `Planning a story with ${managerGuidance.feedbackCount} owner reviews`);
+  const script = bookScenes ? input.script!.trim() : await createContent(input,managerGuidance);
+  const preset = !bookScenes && input.creationType === "children-story" ? krishnaStoryPreset(input.topic, input.language) : null;
   const studioStory = preset?.script === script ? preset : null;
-  if (!input.songAudioId && copiedSong.test(script)) throw new Error("The local script safety check rejected copied lyrics.");
-  if (!input.songAudioId && !studioStory && !isRelevant(script, input.topic)) throw new Error("The generated script did not match the selected idea.");
+  if (!bookScenes && !input.songAudioId && copiedSong.test(script)) throw new Error("The local script safety check rejected copied lyrics.");
+  if (!bookScenes && !input.songAudioId && !studioStory && !isRelevant(script, input.topic)) throw new Error("The generated script did not match the selected idea.");
   if (!followsEpisodeBeat(script, input)) throw new Error("The generated script did not follow this episode's distinct story beat.");
   const song = input.creationType === "children-song";
-  if (input.sceneNarration?.length && input.sceneNarration.join(" ").replace(/\s+/g, " ") !== script.replace(/\s+/g, " ")) throw new Error("The approved visual scenes do not match the narration. Reopen the draft.");
+  const sceneNarration = bookScenes?.map(scene => scene.narration) || input.sceneNarration;
+  if (sceneNarration?.length && sceneNarration.join(" ").replace(/\s+/g, " ").trim() !== script.replace(/\s+/g, " ")) throw new Error("The approved visual scenes do not match the narration. Reopen the draft.");
   // Keep approved scene boundaries between independently synthesized phrases.
-  const captions = (input.sceneNarration?.length ? input.sceneNarration : [script])
+  const captions = (sceneNarration?.length ? sceneNarration : [script])
     .flatMap(scene => captionChunks(scene, input.creationType, managerGuidance.maxCaptionWords));
   await fs.writeFile(path.join(directory, "narration.txt"), script, "utf8");
-  const cast = castFor(input.topic);
+  const cast = bookScenes ? null : castFor(input.topic);
   const speechTimingPath = path.join(directory, "speech-timing.json");
   const voicePlanPath = path.join(directory, "voice-plan.json");
-  if (!song) await fs.writeFile(voicePlanPath, JSON.stringify(kidsVoicePlan(script, [cast[0].name, cast[1].name]), null, 2), "utf8");
+  if (!song) {
+    const voicePlan = cast ? kidsVoicePlan(script, [cast[0].name, cast[1].name])
+      : { version: 1, utterances: sceneNarration!.map(text => ({ text, speaker: -1, pauseMs: 120 })) };
+    await fs.writeFile(voicePlanPath, JSON.stringify(voicePlan, null, 2), "utf8");
+  }
   // A resumed render must not mistake an older sidecar for this voice recording.
   await fs.rm(speechTimingPath, { force: true });
 
-  await onProgress(24, song ? generatedSong ? "Preparing the generated song audio at its original pitch" : "Preparing the supplied sung recording at its original pitch" : "Creating a friendly local narration");
+  await onProgress(24, bookScenes ? "Recording book narration locally" : song ? generatedSong ? "Preparing the generated song audio at its original pitch" : "Preparing the supplied sung recording at its original pitch" : "Creating a friendly local narration");
   const narration = path.join(directory, "narration.wav");
   const voiceArgs = [
     "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", voiceScript,
@@ -882,6 +897,7 @@ export async function renderKidsVideo(
     "-Rate", "0",
   ];
   if (!song) voiceArgs.push("-VoicePlanFile", voicePlanPath, "-TimingFile", speechTimingPath);
+  if (bookScenes && input.language) voiceArgs.push("-Language", input.language);
   if (input.voice && input.voice !== "local-windows-voice") voiceArgs.push("-Voice", input.voice);
   const voiceTimeoutMs = clamp(Math.ceil(60_000 + requestedSeconds * 750), 90_000, 300_000);
   let studioVoice: Awaited<ReturnType<typeof synthesizeVoiceStudio>> = null;
@@ -902,7 +918,7 @@ export async function renderKidsVideo(
   const targetSeconds = timing.targetSeconds;
   // Fail before drawing frames if speech cannot fit naturally. Never spend a
   // full render hiding an extreme tempo correction or a cut-off ending.
-  const audioFilter = kidsAudioFilter(narrationSeconds, targetSeconds, song);
+  const audioFilter = kidsAudioFilter(narrationSeconds, targetSeconds, song, !bookScenes);
   // Engine word onsets and visemes share the recording's audio clock. Imported
   // songs retain explicit estimated timing; no claim of forced alignment is made.
   const speechTiming = song ? null : parseSpeechTiming(await fs.readFile(speechTimingPath, "utf8").then(JSON.parse).catch(() => null));
@@ -911,14 +927,14 @@ export async function renderKidsVideo(
     : speechTiming ? measuredKidsCaptionCues(captions, speechTiming, narrationSeconds, targetSeconds) : null;
   const spokenCues = measuredCues || kidsCaptionCues(captions, targetSeconds);
   const cues = mergeBriefKidsCaptions(spokenCues);
-  const measuredScenes = input.sceneNarration?.length
-    ? speechTiming && measuredKidsCaptionCues(input.sceneNarration, speechTiming, narrationSeconds, targetSeconds)
-      || studioVoice && measuredCues && regroupKidsPhraseCues(input.sceneNarration, measuredCues)
+  const measuredScenes = sceneNarration?.length
+    ? speechTiming && measuredKidsCaptionCues(sceneNarration, speechTiming, narrationSeconds, targetSeconds)
+      || studioVoice && measuredCues && regroupKidsPhraseCues(sceneNarration, measuredCues)
     : null;
-  const visualCues = input.sceneNarration?.length ? measuredScenes || kidsCaptionCues(input.sceneNarration, targetSeconds) : spokenCues;
-  const visualSceneTiming = (input.sceneNarration?.length ? measuredScenes : measuredCues)
+  const visualCues = sceneNarration?.length ? measuredScenes || kidsCaptionCues(sceneNarration, targetSeconds) : spokenCues;
+  const visualSceneTiming = (sceneNarration?.length ? measuredScenes : measuredCues)
     ? studioVoice ? "voicestudio-phrase-boundaries" : "speech-engine-word-onsets" : "estimated-word-weighted";
-  const performanceFrames = speechTiming?.visemes.length ? kidsSpeechPerformance(speechTiming, narrationSeconds, targetSeconds, OUTPUT_FPS) : undefined;
+  const performanceFrames = !bookScenes && speechTiming?.visemes.length ? kidsSpeechPerformance(speechTiming, narrationSeconds, targetSeconds, OUTPUT_FPS) : undefined;
   await onProgress(29, song ? "Keeping the song audio at its original speed" : `Timing scenes around ${targetSeconds.toFixed(1)} seconds of measured narration`);
   await fs.writeFile(path.join(directory, "audio-timing.json"), JSON.stringify({
     sourceSeconds: narrationSeconds, requestedSeconds, ...timing,
@@ -928,7 +944,7 @@ export async function renderKidsVideo(
     voices: studioVoice ? [studioVoice.voice] : speechTiming?.voices || [],
     shortCaptionCount: cues.filter(cue => cue.duration < .85).length,
     note: studioVoice ? "Captions follow independently synthesized VoiceStudio phrases; visual scenes use matching whole-phrase boundaries when available. Word/phoneme alignment is not supplied. Review delivery before posting."
-      : measuredCues ? "Caption starts follow local speech-engine word events; ends use the next onset. Mouths use measured speech visemes. Review delivery before posting."
+      : measuredCues ? `Caption starts follow local speech-engine word events; ends use the next onset. ${!bookScenes ? "Mouths use measured speech visemes. " : ""}Review delivery before posting.`
       : "Word timing was unavailable or did not match every caption token; timings are explicitly estimated. Review against the audio before posting.",
   }, null, 2), "utf8");
 
@@ -936,7 +952,7 @@ export async function renderKidsVideo(
   try {
     // Original scenery is the coherent default. An explicitly configured stock
     // background remains available without changing any character actions.
-    if (!studioStory && process.env.PHOENIX_KIDS_STOCK_BACKGROUNDS === "1") {
+    if (!bookScenes && !studioStory && process.env.PHOENIX_KIDS_STOCK_BACKGROUNDS === "1") {
     animationBackground = await preparePixabayAnimationBackground({
       topic: input.topic,
       directory,
@@ -948,33 +964,38 @@ export async function renderKidsVideo(
     console.warn("[kids-renderer] Pixabay animation fallback", error instanceof Error ? error.message : error);
   }
 
-  await onProgress(
-    38,
-    animationBackground
-      ? `Animating character actions over licensed scenery for ${captions.length} caption beats`
-      : `Animating character actions and matching props for ${captions.length} caption beats`,
-  );
-  let animationPercent = 38;
-  await prepareKidsAnimation({
-    directory, topic: input.topic, cues: visualCues, duration: targetSeconds, aspect: format,
-    cast: [cast[0].kind, cast[1].kind], castNames: [cast[0].name, cast[1].name], song, transparent: !!animationBackground,
-    performanceFrames,
-    onProgress: async (value) => {
-      const percent = 38 + Math.floor(value * 0.17);
-      if (percent <= animationPercent) return;
-      animationPercent = percent;
-      await onProgress(percent, `Drawing moving arms, feet, faces, and props · ${value}%`);
-    },
-  });
+  if (bookScenes) {
+    await onProgress(38, `Drawing ${bookScenes.length} book scenes`);
+    await prepareBookSceneCards(directory, input.topic, bookScenes, visualCues, targetSeconds, width, height);
+  } else if (cast) {
+    await onProgress(
+      38,
+      animationBackground
+        ? `Animating character actions over licensed scenery for ${captions.length} caption beats`
+        : `Animating character actions and matching props for ${captions.length} caption beats`,
+    );
+    let animationPercent = 38;
+    await prepareKidsAnimation({
+      directory, topic: input.topic, cues: visualCues, duration: targetSeconds, aspect: format,
+      cast: [cast[0].kind, cast[1].kind], castNames: [cast[0].name, cast[1].name], song, transparent: !!animationBackground,
+      performanceFrames,
+      onProgress: async (value) => {
+        const percent = 38 + Math.floor(value * 0.17);
+        if (percent <= animationPercent) return;
+        animationPercent = percent;
+        await onProgress(percent, `Drawing moving arms, feet, faces, and props · ${value}%`);
+      },
+    });
+  }
   await fs.writeFile(path.join(directory, "captions.srt"), makeSrt(cues), "utf8");
-  await fs.writeFile(path.join(directory, "captions.ass"), makeKidsCaptionAss(cues, width, height), "utf8");
+  await fs.writeFile(path.join(directory, "captions.ass"), makeKidsCaptionAss(cues, width, height, !!bookScenes), "utf8");
   await fs.writeFile(path.join(directory, "captions.json"), JSON.stringify(cues, null, 2), "utf8");
-  await fs.writeFile(
+  if (!bookScenes) await fs.writeFile(
     path.join(directory, "music.wav"),
     melodyWav(targetSeconds, song, input.topic)
   );
 
-  await onProgress(58, `Animating ${animationBackground ? "licensed backgrounds and original characters" : "original scenes"}, mixing clear audio, and burning captions`);
+  await onProgress(58, bookScenes ? "Encoding book scenes with narration" : `Animating ${animationBackground ? "licensed backgrounds and original characters" : "original scenes"}, mixing clear audio, and burning captions`);
   // The ASS file declares the exact render dimensions, font size, and top-safe
   // placement so captions cannot drift over the recurring characters.
   const subtitle = "subtitles=captions.ass";
@@ -990,7 +1011,7 @@ export async function renderKidsVideo(
       "-hide_banner", "-loglevel", "warning", ...FFMPEG_FILTER_RESOURCE_ARGS,
       "-nostats", "-progress", "pipe:1",
       "-y", "-threads", "1", "-f", "concat", "-safe", "0", "-i", "scenes.txt",
-      "-i", "narration.wav", "-i", "music.wav",
+      "-i", "narration.wav", ...(!bookScenes ? ["-i", "music.wav"] : []),
     ];
     if (animationBackground) ffmpegArgs.push("-stream_loop", "-1", "-i", animationBackground.file);
     ffmpegArgs.push(
@@ -1003,7 +1024,7 @@ export async function renderKidsVideo(
   } catch (error) {
     await renderProgress.finish(false).catch(() => undefined);
     await fs.rm(output, { force: true }).catch(() => undefined);
-    throw new Error(`Bundled FFmpeg could not complete the children's video: ${error instanceof Error ? error.message : "unknown error"}`);
+    throw new Error(`Bundled FFmpeg could not complete the ${bookScenes ? "book video" : "children's video"}: ${error instanceof Error ? error.message : "unknown error"}`);
   }
   try {
     await renderProgress.finish();
@@ -1048,11 +1069,14 @@ export async function renderKidsVideo(
       `Final picture is ${rendered.video.width || 0}x${rendered.video.height || 0}; expected ${width}x${height}.`
     );
   }
-  const textCheck=checkKidsScript(captions,targetSeconds,song);
+  const textCheck = bookScenes ? { reason: "Adapted from the supplied book excerpt.", score: 0 } : checkKidsScript(captions,targetSeconds,song);
   const visualDescription = animationBackground
     ? `${animationBackground.credits.length} licensed moving Pixabay scenery backgrounds with articulated original characters`
     : "original 2D animation with moving limbs, expressions, and caption-matched action props";
-  const reason = `${textCheck.reason} Render: ${visualDescription}, ${finalDuration.toFixed(1)}-second ${rendered.video.codec_name}/${rendered.audio.codec_name} MP4. ${song ? generatedSong ? "Uses generated audio at its original pitch and speed. " : "Uses supplied audio at its original pitch and speed. " : ""}${studioVoice ? "Caption starts use measured VoiceStudio phrase boundaries." : measuredCues ? "Caption starts use measured speech-engine word events." : "Caption timings are word-weighted estimates, not measured word alignment."} ${performanceFrames ? "Cast mouths follow the recorded speech visemes." : "Measured mouth events were unavailable."} Needs your visual and listening review.`;
+  const timingNote = studioVoice ? "Caption starts use measured VoiceStudio phrase boundaries." : measuredCues ? "Caption starts use measured speech-engine word events." : "Caption timings are word-weighted estimates, not measured word alignment.";
+  const reason = bookScenes
+    ? `${textCheck.reason} ${bookScenes.length} original 2D book scene cards with local narration. ${timingNote} Review the adaptation and visuals before posting.`
+    : `${textCheck.reason} Render: ${visualDescription}, ${finalDuration.toFixed(1)}-second ${rendered.video.codec_name}/${rendered.audio.codec_name} MP4. ${song ? generatedSong ? "Uses generated audio at its original pitch and speed. " : "Uses supplied audio at its original pitch and speed. " : ""}${timingNote} ${performanceFrames ? "Cast mouths follow the recorded speech visemes." : "Measured mouth events were unavailable."} Needs your visual and listening review.`;
   return {
     file: output,
     duration: finalDuration,
@@ -1065,7 +1089,7 @@ export async function renderKidsVideo(
     width,
     height,
     format,
-    visualMode: animationBackground ? "pixabay-animation" : "procedural-cartoon",
+    visualMode: bookScenes ? "book-scene-cards" : animationBackground ? "pixabay-animation" : "procedural-cartoon",
     visualSources: animationBackground?.credits || [],
     managerGuidance,
   };

@@ -428,6 +428,48 @@ test("Facebook permissions, platform quotas and network failures remain distingu
   await assert.rejects(channels.connectInstagramToken(token), error => /did not respond/.test(error.message) && !error.message.includes(token));
 });
 
+test("legacy Instagram Check connection reads dates only from the matching Meta app and preserves cached evidence when unavailable", async () => {
+  const appId = "1234567890", appSecret = "fixture-expiry-app-secret";
+  const vaultFile = path.join(temporary, "private/channels.enc"), keyFile = vaultFile + ".key";
+  const originalVault = fs.existsSync(vaultFile) ? fs.readFileSync(vaultFile) : undefined;
+  const originalKey = fs.existsSync(keyFile) ? fs.readFileSync(keyFile) : undefined;
+  const now = Math.floor(Date.now() / 1000), expires = now + 60 * 86400, dataAccessExpires = now + 90 * 86400;
+  let verifiedApp = "9999999999", diagnostics = 0;
+  try {
+    await channels.saveChannelCredentials("instagram", appId, appSecret);
+    global.fetch = async (target, options) => {
+      const url = new URL(target);
+      assert.equal(url.origin, "https://graph.facebook.com");
+      assert.equal(url.searchParams.has("access_token"), false);
+      if (url.pathname.endsWith("/debug_token")) {
+        diagnostics++;
+        assert.equal(url.searchParams.get("input_token"), fbToken);
+        assert.equal(options.headers.Authorization, `Bearer ${appId}|${appSecret}`);
+        return Response.json({ data: { is_valid: true, app_id: verifiedApp, expires_at: expires, data_access_expires_at: dataAccessExpires } });
+      }
+      assert.equal(options.headers.Authorization, "Bearer " + fbToken);
+      return url.pathname.endsWith("/permissions") ? fixturePermissionResponse() : Response.json(fixtureLinkedPage());
+    };
+    await channels.connectInstagramToken(fbToken, fixturePageId);
+    const currentStatus = async () => (await channels.listChannels("http://localhost:3000")).find(item => item.platform === "instagram");
+    assert.equal((await currentStatus()).accessExpiresAt, undefined);
+    verifiedApp = appId;
+    await channels.verifyChannel("instagram");
+    const current = await currentStatus();
+    assert.equal(current.accessExpiresAt, new Date(expires * 1000).toISOString());
+    assert.equal(current.dataAccessExpiresAt, new Date(dataAccessExpires * 1000).toISOString());
+    assert.equal(current.publishReady, true);
+    assert.ok(!JSON.stringify(current).includes(appSecret) && !JSON.stringify(current).includes(fbToken));
+    assert.equal(diagnostics, 2, "Listing status never calls Meta or renews its token");
+    verifiedApp = "9999999999";
+    await channels.verifyChannel("instagram");
+    assert.equal((await currentStatus()).dataAccessExpiresAt, current.dataAccessExpiresAt);
+  } finally {
+    if (originalVault) fs.writeFileSync(vaultFile, originalVault); else fs.rmSync(vaultFile, { force: true });
+    if (originalKey) fs.writeFileSync(keyFile, originalKey); else fs.rmSync(keyFile, { force: true });
+  }
+});
+
 test("timeout and DNS failures retain distinct, secret-free network diagnoses through fetch causes", async () => {
   const timeout = new Error("Private timeout details " + token); timeout.name = "TimeoutError";
   const cases = [[timeout, /connection timed out/]];
@@ -502,7 +544,7 @@ test("valid YouTube callback verifies the owning channel and expired access can 
       assert.equal(body.get("client_id"), "fixture-client.apps.googleusercontent.com");
       if (tokenPhase === "initial") {
         assert.equal(body.get("grant_type"), "authorization_code"); assert.ok(body.get("code_verifier"));
-        return Response.json({ access_token: "fixture-youtube-access", refresh_token: "fixture-youtube-refresh", expires_in: 1 });
+        return Response.json({ access_token: "fixture-youtube-access", refresh_token: "fixture-youtube-refresh", expires_in: 1, refresh_token_expires_in: 604800 });
       }
       assert.equal(body.get("grant_type"), "refresh_token");
       assert.equal(body.get("refresh_token"), "fixture-youtube-refresh");
@@ -521,9 +563,14 @@ test("valid YouTube callback verifies the owning channel and expired access can 
   assert.match(result.headers.get("set-cookie"), /Max-Age=0/);
   let status = (await channels.listChannels("http://localhost:3000")).find(channel => channel.platform === "youtube");
   assert.equal(status.name, "Fixture channel");
+  assert.equal(status.accessRenewsAutomatically, true);
+  const renewalDeadline = status.refreshExpiresAt, shortDeadline = status.accessExpiresAt;
+  assert.ok(Date.parse(renewalDeadline) > Date.parse(shortDeadline));
   tokenPhase = "renew"; await channels.verifyChannel("youtube");
   status = (await channels.listChannels("http://localhost:3000")).find(channel => channel.platform === "youtube");
   assert.equal(status.connected, true);
+  assert.ok(Date.parse(status.accessExpiresAt) > Date.parse(shortDeadline));
+  assert.equal(status.refreshExpiresAt, renewalDeadline);
   assert.ok(!JSON.stringify(status).includes("fixture-youtube-renewed"));
   assert.equal(calls.length, 4);
   await channels.disconnectChannel("youtube");

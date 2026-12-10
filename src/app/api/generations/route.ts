@@ -17,6 +17,7 @@ import { createCreationDrafts, DraftConflict } from "@/lib/creationDrafts";
 import { localSingingStatus } from "@/lib/localSinging";
 import { assertLocalRequest } from "@/lib/localRequest";
 import { readWritingSettings } from "@/lib/writingSettings";
+import { bookExcerptSchema } from "@/lib/bookAdaptation";
 import { researchNews } from "@/lib/newsResearch";
 import { buildKidsStorySeries, inventKidsIdea, kidsRendererAvailable } from "@/lib/kidsRenderer";
 import { HINDI_KRISHNA_STORY_TITLE, KRISHNA_STORY_TITLE, krishnaStoryPreset } from "@/lib/krishnaStory";
@@ -38,6 +39,7 @@ const schema = z.object({
   songAudioId: z.string().uuid().optional(),
   requestId: z.string().uuid().optional(),
   recommendationId: z.string().trim().min(1).max(160).optional(),
+  bookExcerpt: bookExcerptSchema.optional(),
   topic: z.string().max(500).default(""),
   autoIdea: z.boolean().default(false),
   autoDuration: z.boolean().default(false),
@@ -78,6 +80,20 @@ export async function POST(request: Request) {
     }
 
     const data = parsed.data;
+    if (data.bookExcerpt) {
+      if (data.topic.trim().length < 3 || data.newsId || data.recommendationId || data.script?.trim() || data.visualTerms?.length || data.autoIdea || data.batchCount !== 1) {
+        return NextResponse.json({ error: "Enter a title and one book excerpt to create an illustrated video." }, { status: 400 });
+      }
+      data.creationType = "children-story"; // Use the existing local illustration and timed-speech worker.
+      data.autoDuration = true;
+      data.publishingFormat = "youtube-short";
+      data.duration = 60;
+      data.language = "English";
+      data.voice = "local-windows-voice";
+      data.songMode = "recording";
+      data.hostedSongConsent = false;
+      data.songAudioId = undefined;
+    }
     const recommendation = data.recommendationId ? resolveCreationRecommendation(data.recommendationId) : null;
     if (data.recommendationId && (!recommendation || data.newsId || data.autoIdea
       || ![recommendation.title, recommendation.legacyTitle].includes(data.topic.trim())
@@ -103,7 +119,7 @@ export async function POST(request: Request) {
       }
     }
     const children = data.creationType === "children-story" || data.creationType === "children-song";
-    const studioStory = data.creationType === "children-story" && data.batchCount === 1 && !data.autoIdea && !data.script?.trim()
+    const studioStory = !data.bookExcerpt && data.creationType === "children-story" && data.batchCount === 1 && !data.autoIdea && !data.script?.trim()
       ? krishnaStoryPreset(data.topic, data.language) : null;
     // Current creation UI uses a bounded plan, not a platform-length selector.
     // Older/manual callers and children's minimums keep their existing contract.
@@ -143,7 +159,7 @@ export async function POST(request: Request) {
 
     if (children && !(await kidsRendererAvailable(data.creationType !== "children-song" && needsWriter))) {
       return NextResponse.json({
-        error: "The children renderer is unavailable. Check your selected writer, FFmpeg and Windows local voice in Studio health.",
+        error: "The illustrated video renderer is unavailable. Check your selected writer, FFmpeg and Windows local voice in Studio health.",
       }, { status: 503 });
     }
     if (!children && !(await generatorReachable())) {
@@ -162,6 +178,7 @@ export async function POST(request: Request) {
     const research = data.newsId ? await researchNews(data.newsId) : undefined;
     const common = {
       research,
+      bookExcerpt: data.bookExcerpt,
       recommendation: recommendation ? { id: recommendation.id, premise: recommendation.premise, visualSubject: recommendation.visualSubject } : undefined,
       narrationPresentation: children ? undefined : "measured-speech-v1",
       reviewMode: "final",
@@ -181,7 +198,7 @@ export async function POST(request: Request) {
       targetPlatform: profile.platform,
       publishingFormat,
       creationType: data.creationType,
-      audienceAge: children ? "3-6" : undefined,
+      audienceAge: children && !data.bookExcerpt ? "3-6" : undefined,
       script: studioStory?.script || data.script,
       scriptOrigin: data.script?.trim() ? "owner" : undefined,
       visualTerms: data.visualTerms,

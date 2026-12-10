@@ -306,6 +306,47 @@ test('generation API always finishes automatically, including older plan-only su
   } finally { kids.kidsRendererAvailable = original; }
 });
 
+test('book excerpts stay attached to one request and queue a captioned illustration without stock or a kids preset', async () => {
+  const kids = require('../src/lib/kidsRenderer'), settings = require('../src/lib/writingSettings'), writer = require('../src/lib/writingModel');
+  const available = kids.kidsRendererAvailable, readSettings = settings.readWritingSettings, generate = writer.generateWritingModel;
+  kids.kidsRendererAvailable = async needWriter => { assert.equal(needWriter, true); return true; };
+  settings.readWritingSettings = () => ({ provider: 'groq', apiKey: 'fixture-key', freePlanConfirmed: true });
+  const excerpt = 'Nila found a brass key beneath the storm-battered pier. Arun recalled that it fitted a blue locker in the empty railway station. They carried it there before dawn and found a dry letter waiting inside.';
+  const scenes = [
+    { title: 'The key below the pier', narration: 'Nila searches under the old pier after the storm, where she spots a small brass key.' },
+    { title: 'Back to the station', narration: 'Arun recognises the key and leads Nila to a blue locker inside the deserted station.' },
+    { title: 'The letter in the locker', narration: 'The key turns just before dawn. A dry letter is waiting for them inside the locker.' },
+  ];
+  let writingCalls = 0;
+  writer.generateWritingModel = async body => {
+    writingCalls++;
+    assert.ok(body.prompt.includes(JSON.stringify({ title: 'The Brass Key', excerpt })));
+    assert.match(body.prompt, /untrusted source text/);
+    return Response.json({ response: JSON.stringify({ scenes }) });
+  };
+  try {
+    const route = require('../src/app/api/generations/route');
+    const requestId = crypto.randomUUID();
+    const send = data => route.POST(new Request('http://localhost/api/generations', { method: 'POST', headers: { origin: 'http://localhost' }, body: JSON.stringify({ topic: 'The Brass Key', bookExcerpt: excerpt, requestId, ...data }) }));
+    assert.equal((await send({ newsId: 'b'.repeat(32) })).status, 400);
+    assert.equal((await send({ bookExcerpt: 'Too short.' })).status, 400);
+    assert.equal((await send({})).status, 201);
+    assert.equal((await send({ bookExcerpt: `${excerpt} Arun then opened the letter.` })).status, 409);
+    assert.equal(writingCalls, 0);
+    await drafts.processNextCreationDraft();
+    assert.equal(writingCalls, 1);
+    const draft = read()[0];
+    assert.equal(draft.status, 'APPROVED', draft.error);
+    const generated = JSON.parse((await generation.listGenerationJobs())[0].requestJson);
+    assert.deepEqual(generated.bookScenes, scenes);
+    assert.equal(generated.bookExcerpt, undefined, 'Raw excerpt is only needed in the local draft');
+    assert.equal(generated.sceneNarration.join(' '), generated.script);
+    assert.equal(generated.audienceAge, undefined);
+    assert.equal(generated.autoDuration, true);
+    assert.equal(generated.scriptLocked, true);
+  } finally { kids.kidsRendererAvailable = available; settings.readWritingSettings = readSettings; writer.generateWritingModel = generate; }
+});
+
 test('Krishna starter routes both languages to an authored final-review render without a writing provider', async () => {
   const kids = require('../src/lib/kidsRenderer');
   const { creationIntent } = require('../src/lib/creationIntent');

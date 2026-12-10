@@ -29,12 +29,12 @@ test('scene regrouping rejects changed text, partial phrases, invalid timing and
   assert.equal(regroupKidsPhraseCues(Array(251).fill('Bunny clapped.'),phrases),null);
 });
 
-test('the real render workflow keeps quoted scene boundaries and uses VoiceStudio phrase evidence', {skip:process.platform!=='win32'}, async () => {
+test('story boundaries and book export use timed synthetic speech without replacing the book with a cartoon', {skip:process.platform!=='win32'}, async () => {
   const fs=require('node:fs'),os=require('node:os');
   const previous=process.cwd(),directory=fs.mkdtempSync(path.join(os.tmpdir(),'phoenix-scene-timing-test-'));
   const savedFetch=global.fetch,environment=Object.fromEntries(['PHOENIX_KIDS_STOCK_BACKGROUNDS','PHOENIX_FFMPEG_PATH','PHOENIX_FFPROBE_PATH'].map(key=>[key,process.env[key]]));
   let studio,animation,savedVoice,savedAnimation;
-  const scenes=['Bunny said, “Look!”','Bear waited.'];let captured;
+  const scenes=['Bunny said, “Look!”','Bear waited.'];let captured, sourceDuration=20;
   try {
     process.chdir(directory);process.env.PHOENIX_KIDS_STOCK_BACKGROUNDS='0';
     process.env.PHOENIX_FFMPEG_PATH=path.join(previous,'node_modules','@ffmpeg-installer','win32-x64','ffmpeg.exe');
@@ -47,12 +47,12 @@ test('the real render workflow keeps quoted scene boundaries and uses VoiceStudi
     savedVoice=studio.synthesizeVoiceStudio;savedAnimation=animation.prepareKidsAnimation;
     studio.synthesizeVoiceStudio=async(captions,output)=>{
       assert.deepEqual(captions,scenes,'Caption synthesis must not combine two approved scenes across a quotation mark');
-      const pcm=Buffer.alloc(16000*2*20),header=Buffer.alloc(44);
+      const pcm=Buffer.alloc(16000*2*sourceDuration),header=Buffer.alloc(44);
       header.write('RIFF',0);header.writeUInt32LE(pcm.length+36,4);header.write('WAVEfmt ',8);header.writeUInt32LE(16,16);
       header.writeUInt16LE(1,20);header.writeUInt16LE(1,22);header.writeUInt32LE(16000,24);header.writeUInt32LE(32000,28);
       header.writeUInt16LE(2,32);header.writeUInt16LE(16,34);header.write('data',36);header.writeUInt32LE(pcm.length,40);
       fs.writeFileSync(output,Buffer.concat([header,pcm]));
-      return {voice:'isolated-silent-timing-fixture',cues:[{text:captions[0],start:0,end:1,duration:1},{text:captions[1],start:1,end:20,duration:19}]};
+      return {voice:'isolated-silent-timing-fixture',cues:[{text:captions[0],start:0,end:1,duration:1},{text:captions[1],start:1,end:sourceDuration,duration:sourceDuration-1}]};
     };
     animation.prepareKidsAnimation=async options=>{captured=options;throw Error('Captured visual scene timing fixture');};
     const renderDirectory=path.join(directory,'storage','Phoenix Studio Review Files','work','kids-scene-timing-fixture');
@@ -61,6 +61,25 @@ test('the real render workflow keeps quoted scene boundaries and uses VoiceStudi
     const timing=JSON.parse(fs.readFileSync(path.join(renderDirectory,'audio-timing.json'),'utf8'));
     assert.equal(timing.visualSceneTiming,'voicestudio-phrase-boundaries');
     assert.equal(timing.captionTiming,'voicestudio-phrase-boundaries');
+
+    sourceDuration=5.5;
+    const {bookSceneCardSvg}=require('../src/lib/bookSceneCards');
+    assert.doesNotMatch(bookSceneCardSvg('Read & learn','A <path> opens',720,1280,0),/<path> opens/);
+    assert.match(bookSceneCardSvg('Read & learn','A <path> opens',720,1280,0),/A &lt;path&gt; opens/);
+    const bookScenes=scenes.map((narration,index)=>({title:['The call','The pause'][index],narration}));
+    const result=await renderKidsVideo('book-timing-fixture',{
+      topic:'The Long Night',creationType:'children-story',duration:60,autoDuration:true,
+      script:scenes.join(' '),bookScenes,publishingFormat:'youtube-short',
+    },async()=>{});
+    const bookDir=path.dirname(result.file);
+    assert.equal(result.visualMode,'book-scene-cards');
+    assert.ok(Math.abs(result.duration-5.5)<.12);
+    assert.deepEqual(result.visualSources,[]);
+    assert.deepEqual(result.hashtags,['#BookAdaptation','#Storytelling']);
+    assert.equal(fs.readFileSync(path.join(bookDir,'scenes.txt'),'utf8'),
+      "file 'book-scene-1.png'\nduration 1.000000000\nfile 'book-scene-2.png'\nduration 4.500000000\nfile 'book-scene-2.png'\n");
+    assert.ok(!fs.existsSync(path.join(bookDir,'music.wav')));
+    assert.ok(fs.statSync(path.join(bookDir,'clean.mp4')).size>0);
   } finally {
     if(savedVoice)studio.synthesizeVoiceStudio=savedVoice;if(savedAnimation)animation.prepareKidsAnimation=savedAnimation;global.fetch=savedFetch;
     for(const [key,value] of Object.entries(environment)){if(value===undefined)delete process.env[key];else process.env[key]=value;}

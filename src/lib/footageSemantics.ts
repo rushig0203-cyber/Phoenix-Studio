@@ -42,10 +42,13 @@ const natureActions = [
   { name: "surfacing", pattern: /^surfac(?:e|es|ing|ed)$/ },
 ];
 const snailTravel = /\b(?:crawl(?:s|ed|ing)?|glid(?:e|es|ed|ing)|mov(?:e|es|ed|ing))\b/i;
+const crabTravel = /\b(?:walk(?:s|ed|ing)?|mov(?:e|es|ed|ing|ements?)|scuttl(?:e|es|ed|ing)|crawl(?:s|ed|ing)?)\b/i;
+const crabSideStep = new RegExp(String.raw`\b(?:side[ -]?step(?:s|ped|ping)?|${crabTravel.source}\s+sideways|sideways\s+${crabTravel.source})\b`, "i");
 
 function evidenceWords(text: string) {
   let normalized = normalizeNatureAliases(text).replace(/\bjelly[ -]fish\b/gi, "jellyfish");
   if (/\bsnails?\b/i.test(normalized)) normalized = normalized.replace(new RegExp(snailTravel.source, "gi"), "gliding");
+  if (/\bcrabs?\b/i.test(normalized)) normalized = normalized.replace(new RegExp(crabSideStep.source, "gi"), "sidestepping");
   return visualWords(normalized).filter(word => !framingWords.has(word));
 }
 
@@ -74,6 +77,7 @@ function natureActionNames(text: string, subject: string) {
   const actions = natureActions.filter(action => words.some(word => action.pattern.test(word))
     && !(subject === "snail" && action.name === "pulsing" && !words.some(word => /^puls/.test(word)))).map(action => action.name);
   if (subject === "snail" && snailTravel.test(text)) actions.push("gliding");
+  if (subject === "crab" && crabSideStep.test(text)) actions.push("walking sideways");
   return actions;
 }
 
@@ -104,7 +108,7 @@ export function natureIllustrativeQuery(narration: string, query: string, subjec
 }
 
 export function natureShotActionMismatch(narration: string, query: string, subject?: string) {
-  if (subject === "snail") {
+  if (subject === "snail" || subject === "crab") {
     const action = natureVisibleAction(narration, subject);
     if (action && natureVisibleAction(query, subject) !== action) return action;
     return;

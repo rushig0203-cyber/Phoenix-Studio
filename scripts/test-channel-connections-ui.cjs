@@ -66,7 +66,7 @@ const field = (h, label) => nodes(h.tree, node => node.type === "label" && text(
 function environment(t, channels, handlePost) {
   const saved = { fetch: global.fetch, window: global.window };
   const requests = [];
-  global.window = { location: { search: "", assign() { assert.fail("This test never starts OAuth"); } } };
+  global.window = { location: { search: "", assign() { assert.fail("This test never starts OAuth"); } }, setInterval() { return 1; }, clearInterval() {} };
   global.fetch = async (url, options = {}) => {
     requests.push({ url, ...options });
     return options.method ? handlePost(url, options) : Response.json({ channels });
@@ -314,4 +314,28 @@ test("an expired YouTube connection exposes explicit Check connection without fo
   assert.equal(button(h, "Connect YouTube"), undefined);
   assert.match(h.text, /Connection verified successfully/);
   assert.match(h.text, /Connect your channels for reviewed uploads/);
+});
+
+test("known dates show their local time and actionable reminders, while ordinary Google access renewal stays quiet", async t => {
+  const now = Date.now(), iso = delta => new Date(now + delta).toISOString();
+  const youtube = status("youtube", { connected: false, state: "needs_attention", publishReady: true, accessRenewsAutomatically: true, accessExpiresAt: iso(-60_000) });
+  const instagram = status("instagram", { connected: true, state: "connected", loginType: "facebook", accessExpiresAt: iso(12 * 86400_000), dataAccessExpiresAt: iso(36 * 3600_000) });
+  const facebook = status("facebook", { connected: false, state: "needs_attention", loginType: "facebook", accessExpiresAt: iso(-60_000) });
+  const requests = environment(t, [youtube, instagram, facebook], async () => assert.fail("Seeing a reminder never renews a channel"));
+  const h = hooks(); await h.flush();
+  const dates = nodes(h.tree, node => node.type?.name === "ExpiryDate");
+  for (const { props, type } of dates.filter(node => node.props.value)) {
+    const date = nodes(type(props), node => node.type === "time")[0];
+    assert.equal(date.props.dateTime, props.value);
+    assert.match(text(date), /\d{4}.*\d{1,2}:\d{2}/);
+  }
+  assert.match(h.text, /Renewal due in 1 day/);
+  assert.match(h.text, /A renewal deadline has passed/);
+  assert.match(h.text, /Verify and connect linked Page/);
+  const { channelRenewalNotice } = require("../src/lib/channelExpiry.ts");
+  assert.equal(channelRenewalNotice(youtube, now), undefined);
+  assert.equal(channelRenewalNotice({ ...youtube, refreshExpiresAt: iso(-60_000) }, now), "A renewal deadline has passed.");
+  assert.equal(channelRenewalNotice({ ...instagram, dataAccessExpiresAt: iso(3600_000) }, now), "Renewal due within 24 hours.");
+  assert.equal(channelRenewalNotice({ ...instagram, dataAccessExpiresAt: iso(8 * 86400_000) }, now), undefined);
+  assert.equal(requests.length, 1);
 });

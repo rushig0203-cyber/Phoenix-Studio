@@ -9,6 +9,7 @@ import type { ReviewFile } from "@/lib/reviewFiles";
 import { socialHandle } from "@/lib/socialAccounts";
 import Link from "next/link";
 import ChannelConnections from "@/components/ChannelConnections";
+import ChannelExpiryReminder from "@/components/ChannelExpiryReminder";
 import ReviewLibrary from "@/components/ReviewLibrary";
 import ChannelInsights from "@/components/ChannelInsights";
 import CreationDrafts from "@/components/CreationDrafts";
@@ -412,6 +413,7 @@ export default function DashboardClient() {
           <Button type="button" variant="outline" className="mt-2" disabled={loading} onClick={() => void load()}>{loading ? "Checking connection…" : "Retry connection"}</Button>
         </div> : null}
         {!offline && !openingStudio ? <StudioHealth health={health} detailed={section === "settings"} /> : null}
+        {!offline && !openingStudio && section !== "settings" ? <ChannelExpiryReminder /> : null}
         <fieldset disabled={offline} hidden={section !== "create"} data-studio-screen="create" className="min-w-0 border-0 p-0">
         <div hidden={workspace !== "reels"} data-creation-workspace="reels">
         <QuickTemplates request={templateRequest} job={sourceJobs.find(job => job.id === templateRequest?.jobId)} reelActivityAt={reelActivityAt} disabled={offline || retrying !== null} onRequest={updateTemplateRequest} onStarted={message => started(message, "stock")} onRetry={() => { const job = jobs.find(job => job.kind === "source" && job.id === templateRequest?.jobId); if (job) void retry(job); }}

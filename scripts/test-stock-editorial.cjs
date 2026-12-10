@@ -166,6 +166,30 @@ test('an automatically timed stock creation can keep a coherent shorter story', 
   assert.equal(saved[0].duration, Math.ceil(short.split(' ').length / 2.2));
 });
 
+test('fresh generated nature narration is rewritten within the footage budget before visual planning', async () => {
+  const short = "A crab moves sideways across the sand. Its legs project out from the sides of its body instead of pointing forward. Their joints let it push and pull across the ground with short steps. That is why sideways travel suits the way many crabs are built.";
+  const long = short + " The body stays low while the legs work together against the sand. One side pushes as the other pulls, which shifts the crab across the ground. When the crab reaches a stone, it can step around it without swinging its whole body around first.";
+  const input = { ...brief, topic: 'Why many crabs walk sideways', duration: 35, autoDuration: true, generatedNature: true, script: long, scriptOrigin: 'local-model' };
+  const evidence = verdict(Object.fromEntries(criteria.map(key => [key, { evidence: 'E1' }])));
+  const prompts = [], completed = [];
+  const replies = [evidence, { script: short }, evidence];
+  global.fetch = async (_, init) => {
+    prompts.push(JSON.parse(init.body).prompt);
+    return Response.json({ response: JSON.stringify(replies.shift()) });
+  };
+  await editor.editStockNarration(input, undefined, undefined, async (_checkpoint, result) => { if (result) completed.push(result); });
+  assert.equal(prompts.length, 3);
+  assert.match(prompts[1], /Use 25–75 words/);
+  assert.equal(completed[0].script, short, 'the complete revised narration is saved, not a trimmed prefix');
+  assert.equal(completed[0].duration, Math.ceil(short.split(/\s+/).length / 2.2));
+
+  for (const change of [{ scriptOrigin: 'owner' }, { scriptApproved: true }]) {
+    const count = responses([evidence]);
+    assert.equal((await editor.editStockNarration({ ...input, ...change })).script, long);
+    assert.equal(count(), 1);
+  }
+});
+
 test('concise adaptation cannot override a failed meaning check, incomplete ending, owner approval or children duration', async () => {
   const bad = verdict({ topicAnswer: { passed:false, evidence:'', reason:'The actual opening promise has not been answered.' } });
   let calls = responses([bad, {script}, {script}, bad]);

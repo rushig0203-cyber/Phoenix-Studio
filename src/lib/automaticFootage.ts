@@ -16,7 +16,7 @@ type ShotEvidence = { subject?: string; allowAdjacentMerge?: boolean; allowStill
 function narrationRequiresMotion(narration: string) {
   return /\b(?:in (?:real[ -]time|slow[ -]motion)|frame[ -]by[ -]frame)\b/i.test(narration)
     || /(?:^|[.!?]\s+|\byou can\s+|\bwe can\s+)(?:now\s+)?watch\s+(?!for\b)/i.test(narration.trim())
-    || /\b(?:see|notice|look at)\s+[^.!?]{0,70}\b(?:moves?|moving|changes?|changing|contracts?|contracting|flows?|flowing|preens?|preening|pulses?|pulsing|fluffs?|fluffing|opens?|opening|closes?|closing|turns?|turning)\b/i.test(narration);
+    || /\b(?:see|notice|look at)\s+[^.!?]{0,70}\b(?:moves?|moving|walks?|walking|scuttles?|scuttling|side[ -]?steps?|side[ -]?stepping|changes?|changing|contracts?|contracting|flows?|flowing|preens?|preening|pulses?|pulsing|fluffs?|fluffing|opens?|opening|closes?|closing|turns?|turning)\b/i.test(narration);
 }
 
 function photoSearchTerm(query: string, subject?: string) {

@@ -23,6 +23,7 @@ export class InstagramPerformanceAccessError extends Error {
 type Credentials = { clientId: string; clientSecret: string };
 type Account = {
   accessToken: string; refreshToken?: string; expiresAt?: number;
+  accessExpiryReported?: boolean; dataAccessExpiresAt?: number; refreshExpiresAt?: number;
   id: string; name: string; profileUrl: string; connectedAt: string;
   verifiedAt: string; error?: string;
   connectionRevision?: string; loginType?: ChannelLoginType; pageId?: string;
@@ -38,6 +39,7 @@ export type ChannelStatus = {
   redirectUri: string; oauthAvailable: boolean; hasClientSecret: boolean; clientId: string;
   accountId?: string; connectionRevision?: string; loginType?: ChannelLoginType; pageId?: string;
   instagramAccountId?: string;
+  accessExpiresAt?: string; dataAccessExpiresAt?: string; refreshExpiresAt?: string; accessRenewsAutomatically?: boolean;
   publishReady: boolean; publishReason: string;
 };
 const vaultPath = () => path.join(process.env.PHOENIX_CHANNEL_STORAGE || path.join(process.cwd(), "storage", "private"), "channels.enc");
@@ -178,9 +180,10 @@ export function assertLocalChannelRequest(request: Request, mutation = false) {
 function status(vault: Vault, platform: ChannelPlatform, origin: string): ChannelStatus {
   const config = credentials(vault, platform), account = vault.accounts?.[platform];
   const expired = account?.expiresAt && account.expiresAt <= Date.now();
-  const capability = publishCapability(platform, account, platform === "youtube" && Boolean(config.clientId && config.clientSecret));
+  const configured = Boolean(config.clientId && config.clientSecret);
+  const capability = publishCapability(platform, account, platform === "youtube" && configured);
   return {
-    platform, configured: Boolean(config.clientId && config.clientSecret), clientId: config.clientId,
+    platform, configured, clientId: config.clientId,
     hasClientSecret: Boolean(config.clientSecret), connected: Boolean(account && !account.error && !expired),
     state: !account ? "not_connected" : account.error || expired ? "needs_attention" : "connected",
     name: account?.name, profileUrl: account?.profileUrl, verifiedAt: account?.verifiedAt,
@@ -188,8 +191,16 @@ function status(vault: Vault, platform: ChannelPlatform, origin: string): Channe
     redirectUri: `${origin}/api/channels/${platform}/callback`,
     oauthAvailable: platform === "youtube" || platform === "instagram" && origin.startsWith("https://"),
     accountId: account?.id, connectionRevision: account ? revision(account) : undefined, pageId: account?.pageId,
+    accessExpiresAt: platform === "facebook" || account?.accessExpiryReported ? publicExpiry(account?.expiresAt) : undefined,
+    dataAccessExpiresAt: publicExpiry(account?.dataAccessExpiresAt), refreshExpiresAt: publicExpiry(account?.refreshExpiresAt),
+    accessRenewsAutomatically: platform === "youtube" && configured && Boolean(account?.refreshToken) || undefined,
     loginType: account?.loginType, instagramAccountId: account?.instagramAccountId, ...capability,
   };
+}
+
+function publicExpiry(milliseconds?: number) {
+  return typeof milliseconds === "number" && Number.isFinite(milliseconds) && milliseconds > 0 && milliseconds <= 8.64e15
+    ? new Date(milliseconds).toISOString() : undefined;
 }
 export async function listChannels(origin: string): Promise<ChannelStatus[]> {
   const vault = await readVault();
@@ -393,6 +404,20 @@ async function facebookPublishingPermissions(accessToken: string): Promise<Publi
   }
 }
 
+/** Optional metadata. A debugger for the wrong app cannot validate this connection's lifetime. */
+async function metaTokenDeadlines(accessToken: string, config: Credentials) {
+  if (!/^\d{5,30}$/.test(config.clientId) || !config.clientSecret) return undefined;
+  try {
+    const query = new URLSearchParams({ input_token: accessToken });
+    const response = await providerJson(`https://graph.facebook.com/${FACEBOOK_PAGE_GRAPH_VERSION}/debug_token?${query}`, {
+      headers: { Authorization: `Bearer ${config.clientId}|${config.clientSecret}` },
+    });
+    if (response.data?.is_valid !== true || String(response.data.app_id) !== config.clientId) return undefined;
+    const fromSeconds = (seconds: unknown) => typeof seconds === "number" && Number.isSafeInteger(seconds) && publicExpiry(seconds * 1000) ? seconds * 1000 : undefined;
+    return { access: fromSeconds(response.data.expires_at), data: fromSeconds(response.data.data_access_expires_at) };
+  } catch { return undefined; } // Missing expiry evidence does not remove a verified connection.
+}
+
 export async function beginChannelOAuth(platform: ChannelPlatform, origin: string, intent: "identity" | "upload" = "identity") {
   if (platform === "facebook") throw new Error("Connect the verified linked Facebook Page with a Facebook User token. Personal-profile OAuth publishing is not supported.");
   return withVault(async (vault) => {
@@ -430,6 +455,7 @@ export async function finishChannelOAuth(platform: ChannelPlatform, origin: stri
   const token = await providerJson(platform === "youtube" ? "https://oauth2.googleapis.com/token" : "https://api.instagram.com/oauth/access_token", { method: "POST", body });
   const data = token.data?.[0] || token;
   if (!data.access_token) throw new Error("The platform did not return an access token. Start Connect again.");
+  const issuedAt = Date.now();
   const identity = await profile(platform, data.access_token);
   const permissions: PublishingPermissions = identity.loginType === "facebook" ? await facebookPublishingPermissions(data.access_token) : {};
   await withVault(async (vault) => {
@@ -438,8 +464,11 @@ export async function finishChannelOAuth(platform: ChannelPlatform, origin: stri
     if (!current || config.clientId !== pending.config.clientId || config.clientSecret !== pending.config.clientSecret) throw new Error("This connection request was cancelled or replaced. Start Connect again if you still want to connect.");
     vault.pending = vault.pending?.filter((item) => item !== current);
     const now = new Date().toISOString();
+    const accessExpiry = reportedTokenExpiry(data.expires_in, issuedAt, 366 * 86400);
     vault.accounts = { ...vault.accounts, [platform]: { ...identity, ...permissions, accessToken: data.access_token, refreshToken: data.refresh_token,
-      expiresAt: tokenExpiry(data.expires_in), connectedAt: now, verifiedAt: now, connectionRevision: crypto.randomUUID(),
+      expiresAt: accessExpiry ?? issuedAt + 3600_000, accessExpiryReported: Boolean(accessExpiry),
+      refreshExpiresAt: platform === "youtube" && data.refresh_token ? reportedTokenExpiry(data.refresh_token_expires_in, issuedAt) : undefined,
+      connectedAt: now, verifiedAt: now, connectionRevision: crypto.randomUUID(),
       grantedScopes: identity.loginType === "facebook" ? permissions.grantedScopes : actualScopes(data.scope ?? data.permissions) } };
     await writeVault(vault);
   });
@@ -449,20 +478,26 @@ export async function connectInstagramToken(accessToken: string, pageIdHint?: st
   accessToken = normalizeInstagramToken(accessToken);
   const pageId = normalizeInstagramPageId(pageIdHint);
   const attempt: Pending = { platform: "instagram", mode: "token", stateHash: hash(crypto.randomUUID()), browserHash: "", expiresAt: Date.now() + 90_000, redirectUri: "", verifier: "", claimed: true };
-  await withVault(async (vault) => {
+  const config = await withVault(async (vault) => {
     vault.pending = (vault.pending || []).filter((item) => item.platform !== "instagram" && item.expiresAt > Date.now());
     vault.pending.push(attempt);
     await writeVault(vault);
+    return credentials(vault, "instagram");
   });
   try {
     const identity = await profile("instagram", accessToken, pageId);
-    const permissions: PublishingPermissions = identity.loginType === "facebook" ? await facebookPublishingPermissions(accessToken) : {};
+    const [permissions, deadlines]: [PublishingPermissions, Awaited<ReturnType<typeof metaTokenDeadlines>>] = identity.loginType === "facebook"
+      ? await Promise.all([facebookPublishingPermissions(accessToken), metaTokenDeadlines(accessToken, config)]) : [{}, undefined];
     await withVault(async (vault) => {
       const current = vault.pending?.find((item) => item.platform === "instagram" && item.mode === "token" && item.stateHash === attempt.stateHash && item.expiresAt > Date.now());
       if (!current) throw new Error("This connection request was cancelled or replaced. Verify the token again if you still want to connect.");
+      const saved = credentials(vault, "instagram");
+      const verifiedDeadlines = saved.clientId === config.clientId && saved.clientSecret === config.clientSecret ? deadlines : undefined;
       vault.pending = vault.pending?.filter((item) => item !== current);
       const now = new Date().toISOString();
-      vault.accounts = { ...vault.accounts, instagram: { ...identity, ...permissions, accessToken, connectedAt: now, verifiedAt: now, connectionRevision: crypto.randomUUID() } };
+      vault.accounts = { ...vault.accounts, instagram: { ...identity, ...permissions, accessToken, expiresAt: verifiedDeadlines?.access,
+        accessExpiryReported: Boolean(verifiedDeadlines?.access), dataAccessExpiresAt: verifiedDeadlines?.data,
+        connectedAt: now, verifiedAt: now, connectionRevision: crypto.randomUUID() } };
       await writeVault(vault);
     });
   } catch (error) {
@@ -544,12 +579,13 @@ export async function connectFacebookPage(accessToken?: string) {
     await facebookPageAccount(userAccessToken, instagram.pageId, instagram.id);
     assertPending(await readVault());
     const extended = await longLivedFacebookUserToken(userAccessToken, config);
-    const identity = await facebookPageAccount(extended.accessToken, instagram.pageId, instagram.id);
+    const [identity, deadlines] = await Promise.all([facebookPageAccount(extended.accessToken, instagram.pageId, instagram.id), metaTokenDeadlines(extended.accessToken, config)]);
     await withVault(async vault => {
       const pending = assertPending(vault);
       if (extended.expiresAt <= Date.now()) throw new Error("The extended Facebook User token already expired. Generate a fresh token for the saved app and reconnect Facebook.");
       const now = new Date().toISOString();
-      vault.accounts = { ...vault.accounts, facebook: { ...identity, expiresAt: extended.expiresAt, connectedAt: now, verifiedAt: now, connectionRevision: crypto.randomUUID() } };
+      vault.accounts = { ...vault.accounts, facebook: { ...identity, expiresAt: extended.expiresAt, dataAccessExpiresAt: deadlines?.data,
+        connectedAt: now, verifiedAt: now, connectionRevision: crypto.randomUUID() } };
       vault.pending = vault.pending?.filter(item => item !== pending); await writeVault(vault);
     });
   } catch (error) {
@@ -561,9 +597,10 @@ export async function connectFacebookPage(accessToken?: string) {
   }
 }
 
-function tokenExpiry(value: unknown) {
-  const seconds = Number(value);
-  return Date.now() + (Number.isFinite(seconds) && seconds > 0 && seconds <= 366 * 24 * 3600 ? seconds : 3600) * 1000;
+function reportedTokenExpiry(value: unknown, issuedAt: number, limitSeconds = Infinity) {
+  const seconds = typeof value === "number" || typeof value === "string" ? Number(value) : NaN;
+  const deadline = issuedAt + seconds * 1000;
+  return seconds > 0 && seconds <= limitSeconds && publicExpiry(deadline) ? deadline : undefined;
 }
 
 async function renewedYouTubeAccount(account: Account, config: Credentials): Promise<Account> {
@@ -575,9 +612,11 @@ async function renewedYouTubeAccount(account: Account, config: Credentials): Pro
   if (!config.clientId || !config.clientSecret) throw new Error("Set up this YouTube app's credentials before renewing its connection.");
   const data = await providerJson("https://oauth2.googleapis.com/token", { method: "POST", body: new URLSearchParams({ client_id: config.clientId, client_secret: config.clientSecret, refresh_token: account.refreshToken, grant_type: "refresh_token" }) });
   if (typeof data.access_token !== "string" || !data.access_token) throw new Error("Could not renew the YouTube connection. Reconnect the channel.");
+  const issuedAt = Date.now();
+  const accessExpiry = reportedTokenExpiry(data.expires_in, issuedAt, 366 * 86400);
   // An omitted refresh-response scope retains the original proven grant; it
   // never adds scopes to a legacy or identity-only connection.
-  return { ...account, accessToken: data.access_token, expiresAt: tokenExpiry(data.expires_in),
+  return { ...account, accessToken: data.access_token, expiresAt: accessExpiry ?? issuedAt + 3600_000, accessExpiryReported: Boolean(accessExpiry),
     grantedScopes: data.scope === undefined ? account.grantedScopes : actualScopes(data.scope) };
 }
 
@@ -589,10 +628,12 @@ export async function verifyChannel(platform: ChannelPlatform) {
   try {
     if (platform === "facebook") {
       if (!account.userAccessToken || !account.instagramAccountId || account.pageId !== account.id) throw new Error("Reconnect Facebook with a verified linked-Page publishing token.");
-      const checked = { ...account, ...await facebookPageAccount(account.userAccessToken, account.id, account.instagramAccountId), error: undefined, verifiedAt: new Date().toISOString() };
+      const [identity, deadlines] = await Promise.all([facebookPageAccount(account.userAccessToken, account.id, account.instagramAccountId), metaTokenDeadlines(account.userAccessToken, config)]);
+      const checked = { ...account, ...identity, ...(deadlines ? { dataAccessExpiresAt: deadlines.data } : {}), error: undefined, verifiedAt: new Date().toISOString() };
       await withVault(async latest => {
-        const current = latest.accounts?.facebook;
-        if (!current || revision(current) !== revision(original) || current.accessToken !== original.accessToken || current.userAccessToken !== original.userAccessToken) return;
+        const current = latest.accounts?.facebook, currentConfig = credentials(latest, "facebook");
+        if (!current || revision(current) !== revision(original) || current.accessToken !== original.accessToken || current.userAccessToken !== original.userAccessToken
+            || currentConfig.clientId !== config.clientId || currentConfig.clientSecret !== config.clientSecret) return;
         latest.accounts!.facebook = checked; await writeVault(latest);
       });
       return;
@@ -600,8 +641,10 @@ export async function verifyChannel(platform: ChannelPlatform) {
     if (platform === "youtube") account = await renewedYouTubeAccount(account, config);
     const identity = await profile(platform, account.accessToken, platform === "instagram" && account.loginType === "facebook" ? account.pageId : undefined);
     if (identity.id !== original.id) throw new Error("The connection now resolves to a different account. Reconnect and review the destination before uploading.");
-    const permissions: PublishingPermissions = identity.loginType === "facebook" ? await facebookPublishingPermissions(account.accessToken) : {};
-    const checked = { ...account, ...identity, ...permissions, error: undefined, verifiedAt: new Date().toISOString() };
+    const [permissions, deadlines]: [PublishingPermissions, Awaited<ReturnType<typeof metaTokenDeadlines>>] = identity.loginType === "facebook"
+      ? await Promise.all([facebookPublishingPermissions(account.accessToken), metaTokenDeadlines(account.accessToken, config)]) : [{}, undefined];
+    const checked = { ...account, ...identity, ...permissions, ...(deadlines ? { expiresAt: deadlines.access, accessExpiryReported: Boolean(deadlines.access), dataAccessExpiresAt: deadlines.data } : {}),
+      error: undefined, verifiedAt: new Date().toISOString() };
     await withVault(async (latest) => {
       // A completed network check must never resurrect a disconnected account.
       const current = latest.accounts?.[platform], currentConfig = credentials(latest, platform);

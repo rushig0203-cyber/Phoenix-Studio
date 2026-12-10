@@ -7,6 +7,7 @@ import { withFileLock } from "./fileLock";
 import { HeavyWorkWaitError, heavyWorkStatus, tryWithLocalRenderSlot } from "./renderResources";
 import { createGenerationJobs, type GenerationInput } from "./generation";
 import { createContent, type KidsRenderInput } from "./kidsRenderer";
+import { writeBookAdaptation } from "./bookAdaptation";
 import { krishnaStoryPreset } from "./krishnaStory";
 import { originalSongStyle } from "./songWriting";
 import { getCreativeGuidance } from "./qualityManager";
@@ -58,7 +59,7 @@ export async function createCreationDrafts(inputs: GenerationInput[]) {
         ? input.requestTopic !== "" && existing.input.topic !== input.topic
         : existing.input.requestTopic !== (input.requestTopic ?? input.topic);
       if (changedTopic || (existing.input.creationType || "general") !== (input.creationType || "general") || existing.input.language !== input.language
-        || existing.input.recommendation?.id !== input.recommendation?.id) {
+        || existing.input.recommendation?.id !== input.recommendation?.id || existing.input.bookExcerpt !== input.bookExcerpt) {
         throw new DraftConflict("This saved request belongs to a different idea. Start this selection as a new creation; the earlier video was kept.");
       }
       return existing;
@@ -165,6 +166,7 @@ async function dispatchApproved(draft: CreationDraft) {
   const script = draft.input.creationType === "children-song" ? draft.input.script! : draft.scenes.map(s => s.narration.trim()).join(" ");
   const automatic = draft.input.reviewMode === "final";
   const input: GenerationInput = { ...draft.input, script, scriptLocked: true, scriptApproved: !automatic, scriptOrigin: automatic ? draft.input.scriptOrigin : "owner", requestId: draft.id,
+    bookExcerpt: undefined,
     ...(isStockDraft(draft) ? { storyboard: draft.scenes.map(s => ({ narration: s.narration, query: s.query,
       ...(s.still ? { still: { ...s.still } } : s.illustration ? { illustration: { ...s.illustration } } : { assetId: s.footage!.id }) })) } : { sceneNarration: draft.scenes.map(s => s.narration) }),
   };
@@ -290,12 +292,17 @@ export async function processNextCreationDraft() {
     heartbeat.unref();
     try {
       let script = "";
-      const preset = draft.input.creationType === "children-story" ? krishnaStoryPreset(draft.input.topic, draft.input.language) : null;
+      const preset = !draft.input.bookExcerpt && draft.input.creationType === "children-story" ? krishnaStoryPreset(draft.input.topic, draft.input.language) : null;
       const studioStory = preset?.script === draft.input.script?.trim() ? preset : null;
       // This phase is bounded text and catalogue metadata only: it must never
       // download/decode media, submit singing, or invoke the video renderer.
       const preparePlan = async () => {
-        if (isStockDraft(draft)) {
+        if (draft.input.bookExcerpt) {
+          const bookScenes = draft.input.bookScenes ?? await writeBookAdaptation(draft.input.topic, draft.input.bookExcerpt);
+          script = bookScenes.map(scene => scene.narration).join(" ");
+          draft.input = { ...draft.input, bookScenes, script, scriptOrigin: "local-model" };
+          draft.scenes = bookScenes.map(scene => ({ narration: scene.narration, query: "" }));
+        } else if (isStockDraft(draft)) {
           const prepared = await prepareStockCreation(draft.input, draft.scenes, async (input, scenes, stage) => {
             draft.input = input; draft.scenes = scenes;
             await update({ input, scenes, stage });
@@ -318,8 +325,9 @@ export async function processNextCreationDraft() {
       // Supplied lyrics need no writer. New lyrics use the selected writer's normal RAM and quota admission.
       const hostedSong = draft.input.creationType === "children-song" && draft.input.songMode === "hosted-ace";
       const suppliedHostedSong = hostedSong && !!draft.input.script?.trim();
-      const writerIdentity = studioStory || suppliedHostedSong ? "" : writingModelIdentity();
-      if (studioStory || suppliedHostedSong) {
+      const savedNarration = studioStory || suppliedHostedSong || (draft.input.bookExcerpt && draft.input.bookScenes?.length);
+      const writerIdentity = savedNarration ? "" : writingModelIdentity();
+      if (savedNarration) {
         await preparePlan();
       } else if (isRemoteTextIdentity(writerIdentity)) {
         await withWritingSession(async () => {

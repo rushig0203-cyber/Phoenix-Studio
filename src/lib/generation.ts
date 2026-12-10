@@ -46,6 +46,8 @@ export type { PublishingFormat } from "./publishingFormats";
 
 export type GenerationInput = {
   research?: NewsResearch;
+  bookExcerpt?: string;
+  bookScenes?: import("./bookAdaptation").BookScene[];
   newsVisualPolicy?: NewsVisualPolicy;
   reviewMode?: "final" | "storyboard";
   scriptLocked?: boolean;
@@ -705,8 +707,9 @@ export async function createStockScript(input: GenerationInput, onStage: (stage:
   return withWritingSession(async () => {
   const requestedWords = stockScriptTargetWords(input.duration);
   const natureSubject = stockNatureSubject(input);
+  const generatedNature = Boolean(natureSubject && !input.scriptLocked && !input.storyboard?.some(beat => beat.assetId || beat.still));
   const targetWords = input.research && input.autoDuration ? Math.min(90, requestedWords)
-    : natureSubject && input.autoDuration ? Math.min(75, requestedWords) : requestedWords;
+    : natureSubject && input.autoDuration ? Math.min(stockScriptWordRange(input.duration, false, true, true).max, requestedWords) : requestedWords;
   const guidance = await getCreativeGuidance(input.creationType);
   input.managerGuidance = guidance;
   const miniDocDirection = natureSubject
@@ -733,7 +736,7 @@ export async function createStockScript(input: GenerationInput, onStage: (stage:
     input.scriptOrigin = "local-model";
     await onStage("Narration saved — preparing the editorial check");
     }
-    const { script, editorial } = await editStockNarration({ ...input, script: rawScript, feedbackRevision: guidance.revision, guidanceRules: guidance.rules, briefInstructions: input.creativeBrief ? creativeBriefInstructions(input.creativeBrief) : undefined }, onStage, async attempt => {
+    const { script, editorial } = await editStockNarration({ ...input, script: rawScript, generatedNature, feedbackRevision: guidance.revision, guidanceRules: guidance.rules, briefInstructions: input.creativeBrief ? creativeBriefInstructions(input.creativeBrief) : undefined }, onStage, async attempt => {
       input.editorialAttempts = [...(input.editorialAttempts || []), attempt].slice(-20);
       if (input.script && input.script !== attempt.script) {
         input.storyboard = undefined;
@@ -950,8 +953,10 @@ async function runChildrenJob(job: LocalGenerationJob, input: GenerationInput) {
   const episodeLabel = input.episodeNumber && input.episodeCount
     ? `Part ${input.episodeNumber} of ${input.episodeCount} · `
     : "";
-  await updateJob(job.id, { progress: 2, stage: `${episodeLabel}starting free local children renderer`, error: undefined });
+  const book = Boolean(input.bookScenes?.length);
+  await updateJob(job.id, { progress: 2, stage: `${episodeLabel}${book ? "Rendering the illustrated book excerpt" : "starting free local children renderer"}`, error: undefined });
   const result = await renderKidsVideo(job.id, {
+    bookScenes: input.bookScenes,
     creativeBrief: input.creativeBrief,
     creativeBriefAttempt: input.creativeBriefAttempt,
     kidsStoryAttempt: input.kidsStoryAttempt,
@@ -997,17 +1002,17 @@ async function runChildrenJob(job: LocalGenerationJob, input: GenerationInput) {
           licence: "Pixabay Content License backgrounds transformed with original Phoenix characters, script, vocals, music, captions, and editing",
           downloadedAt: new Date().toISOString(),
         }
-      : { kind: "upload", filename: safeFilename(`local-cartoon-${job.id}.mp4`), licence: input.songMode === "hosted-ace" ? "Original local animation with official hosted ACE-Step generated audio; review singing, music and originality before publishing" : input.songMode === "local-ace" ? "Original local animation with ACE-Step generated music and singing; review audio originality before publishing" : input.songAudioId ? "Original local animation with user-supplied song audio; user must hold audio rights" : "Original local cartoon rendered with Ollama, Windows voice, and FFmpeg" },
-    audience: "kids-3-6",
+      : { kind: "upload", filename: safeFilename(`local-cartoon-${job.id}.mp4`), licence: book ? "Illustrated adaptation from a supplied book excerpt. Confirm adaptation rights before posting." : input.songMode === "hosted-ace" ? "Original local animation with official hosted ACE-Step generated audio; review singing, music and originality before publishing" : input.songMode === "local-ace" ? "Original local animation with ACE-Step generated music and singing; review audio originality before publishing" : input.songAudioId ? "Original local animation with user-supplied song audio; user must hold audio rights" : "Original local cartoon rendered with Ollama, Windows voice, and FFmpeg" },
+    audience: book ? "general" : "kids-3-6",
     quality: {
-      audio: input.songAudioId ? "supplied-song" : "local-narration-music",
+      audio: book ? "local-narration" : input.songAudioId ? "supplied-song" : "local-narration-music",
       managerGuidance: result.managerGuidance,
       captions: result.captions,
       hashtags: input.episodeNumber ? [...new Set([...result.hashtags, `#Part${input.episodeNumber}`])].slice(0, 10) : result.hashtags,
       postCopy: input.episodeNumber && input.episodeCount
         ? `${input.seriesTitle} · Part ${input.episodeNumber} of ${input.episodeCount}. ${result.postCopy}`
         : result.postCopy,
-      checks: [
+      checks: book ? ["Narrated adaptation based on the supplied excerpt", "Original illustrated scene cards and timed captions", "Duration, picture, and audio validated before review"] : [
         input.songMode === "hosted-ace" ? "Consented original lyrics sent to official hosted ACE-Step; listen for pronunciation and missing words" : input.songMode === "local-ace" ? "Approved lyrics sent to local ACE-Step; listen for pronunciation and missing words" : input.songAudioId ? "User-supplied lyrics retained for the recording" : "Original topic-matched script created locally",
         result.visualMode === "pixabay-animation"
           ? `${result.visualSources.length} free licensed Pixabay animation backgrounds transformed with original recurring character and story overlays`
@@ -1045,21 +1050,21 @@ async function runChildrenJob(job: LocalGenerationJob, input: GenerationInput) {
       aspect: result.format,
       requestedDuration: input.requestedDuration ?? input.duration,
       actualDuration: media.duration,
-      creationType,
+      creationType: book ? "general" : creationType,
       accountHandle,
     },
     series: seriesMetadata(input),
     monetizationReview: {
       status: tooSimilarToEarlierPart ? "NEEDS_CHANGES" : "NOT_REVIEWED",
-      madeForKids: true,
-      originality: input.songMode === "hosted-ace" ? "original-generated" : input.songMode === "local-ace" ? "original-local" : input.songAudioId ? "owner-supplied" : result.visualMode === "pixabay-animation" ? "licensed-transformed" : "original-local",
-      rightsBasis: input.songMode === "hosted-ace" ? "Official hosted ACE-Step audio generated from consented original lyrics, with original local 2D animation. The model is Apache-2.0 licensed; inspect singing, lyric accuracy and recognizable copied music before publishing. Hosted access is quota-limited, not guaranteed." : input.songMode === "local-ace" ? "Locally generated ACE-Step music and singing with approved lyrics and original 2D animation. Review for recognizable copied music and verify model/lyric rights before publishing." : input.songAudioId ? "User-supplied recording and lyrics with local animation. Confirm permission for commercial use of both music and lyrics." : result.visualMode === "pixabay-animation"
+      madeForKids: !book,
+      originality: book ? "owner-supplied" : input.songMode === "hosted-ace" ? "original-generated" : input.songMode === "local-ace" ? "original-local" : input.songAudioId ? "owner-supplied" : result.visualMode === "pixabay-animation" ? "licensed-transformed" : "original-local",
+      rightsBasis: book ? "Supplied book excerpt with adapted narration and original illustrated cards. Verify rights to adapt and publish the source." : input.songMode === "hosted-ace" ? "Official hosted ACE-Step audio generated from consented original lyrics, with original local 2D animation. The model is Apache-2.0 licensed; inspect singing, lyric accuracy and recognizable copied music before publishing. Hosted access is quota-limited, not guaranteed." : input.songMode === "local-ace" ? "Locally generated ACE-Step music and singing with approved lyrics and original 2D animation. Review for recognizable copied music and verify model/lyric rights before publishing." : input.songAudioId ? "User-supplied recording and lyrics with local animation. Confirm permission for commercial use of both music and lyrics." : result.visualMode === "pixabay-animation"
         ? "Free Pixabay animation backgrounds transformed with original recurring characters, story props, local script, rhythmic vocals, original music, captions, and editing."
         : "Original local script, procedural cartoon scenes, local synthetic voice, and locally generated accompaniment.",
-      checks: ["Confirm the story, lyrics, melody, characters, and title do not copy a reference", "Watch for caption, pronunciation, identity, and audio problems", "Set the upload audience to made for kids", "Review the platform synthetic-content disclosure before upload"],
+      checks: book ? ["Confirm adaptation rights", "Check narration and captions against the excerpt", "Review the platform synthetic-content disclosure before upload"] : ["Confirm the story, lyrics, melody, characters, and title do not copy a reference", "Watch for caption, pronunciation, identity, and audio problems", "Set the upload audience to made for kids", "Review the platform synthetic-content disclosure before upload"],
       manualReviewRequired: true,
       syntheticDisclosureReview: "REVIEW_REQUIRED",
-      warning: tooSimilarToEarlierPart
+      warning: book ? "Confirm that you can publish an adaptation of this excerpt." : tooSimilarToEarlierPart
         ? "This episode is too similar to an earlier part and should be rewritten before posting. Made-for-kids restrictions also apply."
         : "Manual review is required. Made-for-kids features and personalized advertising are restricted, and earnings are never guaranteed.",
     },
@@ -1073,7 +1078,7 @@ async function runChildrenJob(job: LocalGenerationJob, input: GenerationInput) {
   review.editableMaster = true;
   await saveReviewFile(review);
   await rerankCompletedSeries(input.seriesId);
-  await updateJob(job.id, { status: "COMPLETED", progress: 100, stage: `${episodeLabel}children's video ready for review`, requestJson: JSON.stringify({ ...input, script: result.script }), duration: media.duration, error: undefined, finishedAt: new Date().toISOString() });
+  await updateJob(job.id, { status: "COMPLETED", progress: 100, stage: `${episodeLabel}${book ? "Book video" : "Children's video"} ready for review`, requestJson: JSON.stringify({ ...input, script: result.script }), duration: media.duration, error: undefined, finishedAt: new Date().toISOString() });
 }
 
 async function chooseNarrationBed(job: LocalGenerationJob, input: GenerationInput): Promise<StockRecordingSelection | null> {

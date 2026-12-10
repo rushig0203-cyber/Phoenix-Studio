@@ -47,6 +47,10 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
   const [suggestionsOpen, setSuggestionsOpen] = useState(initialSuggestionsOpen);
   const [ideaOpen, setIdeaOpen] = useState(!initialTopic?.trim() && !initialSuggestionsOpen);
   const [selectedNews, setSelectedNews] = useState<NewsIdea | null>(null);
+  const [fromBook, setFromBook] = useState(false);
+  const [bookTitle, setBookTitle] = useState("");
+  const [bookExcerpt, setBookExcerpt] = useState("");
+  const [readingBook, setReadingBook] = useState(false);
   const submitInFlight = useRef(false);
   const requestId = useRef(crypto.randomUUID());
   const submittedIdea = useRef("");
@@ -57,7 +61,7 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
   const savedWriting = !!(narration.trim() && !activeWriting.narration || visualBrief.trim() && !activeWriting.visualBrief || lyrics.trim() && !activeWriting.lyrics);
   const explicitStarter = krishnaStoryPreset(topic);
   const selectedRecommendation = selectedRecommendationId ? resolveCreationRecommendation(selectedRecommendationId) : null;
-  const createDisabled = busy || uploadingSong || (kind === "Children's song" && (songMode === "recording" ? !songAudio || !activeLyrics.trim() : songMode === "hosted-ace" ? !hostedSongConsent : !singing?.available));
+  const createDisabled = busy || (fromBook ? readingBook : uploadingSong || (kind === "Children's song" && (songMode === "recording" ? !songAudio || !activeLyrics.trim() : songMode === "hosted-ace" ? !hostedSongConsent : !singing?.available)));
   useEffect(() => {
     if (selectedRecommendationId) selectedCreateButton.current?.focus();
   }, [selectedRecommendationId]);
@@ -119,13 +123,17 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
 
   async function create(event: React.FormEvent) {
     event.preventDefault();
-    if (submitInFlight.current) return;
-    if (!(children && autoIdea) && topic.trim().length < 3) {
+    if (submitInFlight.current || (fromBook && readingBook)) return;
+    if (fromBook && (bookTitle.trim().length < 3 || !bookExcerpt.trim())) {
+      setError("Add the book title and paste at least 25 words from one passage.");
+      return;
+    }
+    if (!fromBook && !(children && autoIdea) && topic.trim().length < 3) {
       setError("Describe your video or choose an idea/report first (at least 3 characters).");
       setIdeaOpen(true);
       return;
     }
-    if (selectedRecommendationId && (!selectedRecommendation || selectedRecommendation.title !== topic || selectedRecommendation.kind !== kind)) {
+    if (!fromBook && selectedRecommendationId && (!selectedRecommendation || selectedRecommendation.title !== topic || selectedRecommendation.kind !== kind)) {
       setError("The selected idea changed. Choose it again or edit your idea before creating the video.");
       return;
     }
@@ -140,7 +148,7 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
           : kind === "Business video"
             ? "business"
             : "general";
-      const payload = {
+      const payload = fromBook ? { topic: bookTitle.trim(), bookExcerpt: bookExcerpt.trim() } : {
           recommendationId: selectedRecommendationId || undefined,
           newsId: selectedNews?.id,
           planOnly: false,
@@ -202,17 +210,46 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
     catch(e){setError(e instanceof Error?e.message:'Could not upload song.');}finally{setUploadingSong(false);}
   }
 
+  async function readExcerpt(file: File | undefined) {
+    if (!file || readingBook || busy) return;
+    setError("");
+    if (!/\.(?:txt|md)$/i.test(file.name) || file.size > 24000) {
+      setError("Choose a small .txt or .md excerpt, or paste a passage below.");
+      return;
+    }
+    setReadingBook(true);
+    try {
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer()).trim();
+      if (!text || text.length > 5000 || text.includes("\0")) throw new Error();
+      setBookExcerpt(text);
+      if (!bookTitle.trim()) setBookTitle(file.name.replace(/\.(?:txt|md)$/i, "").slice(0, 120));
+    } catch {
+      setError("Use a UTF-8 text file with one excerpt of up to 5,000 characters.");
+    } finally {
+      setReadingBook(false);
+    }
+  }
+
   return (
     <section data-video-creation className="py-1">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="text-lg font-semibold">Pick an idea or write your own</h3>
+          <h3 className="text-lg font-semibold">Create a Video</h3>
         </div>
         <Button type="button" variant="ghost" size="sm" onClick={onClose}>Close</Button>
       </div>
 
       <form noValidate onSubmit={(event) => void create(event)} className="mt-4 space-y-4">
-
+        <div className="flex flex-wrap gap-2" role="group" aria-label="What to start from">
+          <Button type="button" size="sm" variant={fromBook ? "outline" : "default"} aria-pressed={!fromBook} disabled={busy} onClick={() => { setFromBook(false); setError(""); }}>From an idea</Button>
+          <Button type="button" size="sm" variant={fromBook ? "default" : "outline"} aria-pressed={fromBook} disabled={busy} onClick={() => { setFromBook(true); setError(""); }}>From a book</Button>
+        </div>
+        {fromBook ? <div className="space-y-3">
+          <label className="block text-sm font-semibold">Book or story title<input className="mt-1 w-full rounded-xl border bg-background p-2 font-normal" value={bookTitle} maxLength={120} onChange={event => setBookTitle(event.target.value)} /></label>
+          <label className="block text-sm font-semibold">Add a text file <span className="font-normal text-muted-foreground">(.txt or .md)</span><input className="mt-1 block w-full text-sm font-normal" type="file" accept=".txt,.md,text/plain,text/markdown" disabled={readingBook || busy} onChange={event => { void readExcerpt(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} /></label>
+          <label className="block text-sm font-semibold">Or paste an excerpt<textarea className="mt-1 w-full rounded-xl border bg-background p-2 font-normal" rows={6} value={bookExcerpt} maxLength={5000} onChange={event => setBookExcerpt(event.target.value)} /></label>
+          <p className="text-xs text-muted-foreground">Use one passage, up to 5,000 characters. Phoenix adapts it with your selected writing provider and makes a narrated 2D video with illustrated scene cards. The finished video opens for review.</p>
+        </div> : <>
         {kind === "Children's song" ? <section className="space-y-3 border-b border-border pb-4">
           <h4 className="font-semibold">Real singing + music</h4>
           <label className="block text-sm font-semibold">Song source<select value={songMode} onChange={event => setSongMode(event.target.value as typeof songMode)} className="mt-1 w-full rounded-lg border bg-white p-2">
@@ -281,7 +318,7 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
                 onChange={(event) => changeTopic(event.target.value)}
                 onInvalid={() => setIdeaOpen(true)}
                 rows={3}
-                placeholder="Explain an interesting topic, show a craft, or tell an animated bedtime story for children…"
+                placeholder="What should the viewer see or learn?"
                 className="mt-1 w-full rounded-xl border p-2 font-normal"
                 maxLength={500}
                 required
@@ -331,20 +368,17 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
           </p>
           <p className="mt-1 text-xs leading-5">
             {children
-              ? "Ages 3–6 by default. Phoenix plans the story and renders original 2D characters automatically. This is illustrated animation, not studio-quality 3D or anime. Songs use free hosted generation, your sung recording, or an available local singing engine."
-              : "Your selected writer plans the narration, or you supply it below. Phoenix selects real Pexels footage by the shot brief, duration and format, then renders locally. You review only the finished video. Groq writing sends text only; video files stay on this PC."}
-            {" "}No paid AI provider or automatic posting is used.
-            {" "}Laptop-safe rendering runs one Phoenix export at a time with at most two CPU threads.
-            {" "}Describe the subject and audience; Phoenix chooses the workflow. For children&apos;s animation or songs, include that in your idea.
-            {" "}Attention or earnings are never guaranteed.
+              ? "Include the audience and style in your idea. Phoenix makes the narration or song and renders the illustrated video for review."
+              : "Phoenix writes a short narration, finds matching visuals, and renders the video for review."}
           </p>
         </details>
         <p className="text-xs text-muted-foreground">Review the finished video before posting.</p>
+        </>}
 
         {error ? <p role="alert" className="rounded-xl bg-[#fff1e8] p-3 text-sm text-[#a74c2c]">{error}</p> : null}
-        {busy ? <StudioActivity label={selectedNews ? "Preparing report" : "Preparing video"} /> : null}
-        {!selectedRecommendation ? <Button type="submit" disabled={createDisabled} className="bg-[#26331f] px-5 text-white">
-          {busy ? "Preparing…" : batchCount === 10 ? "Create 10 story videos" : "Create video"}
+        {busy ? <StudioActivity label={!fromBook && selectedNews ? "Preparing report" : "Preparing video"} /> : null}
+        {fromBook || !selectedRecommendation ? <Button type="submit" disabled={createDisabled} className="bg-[#26331f] px-5 text-white">
+          {busy ? "Preparing…" : fromBook ? "Create book video" : batchCount === 10 ? "Create 10 story videos" : "Create video"}
         </Button> : null}
       </form>
     </section>

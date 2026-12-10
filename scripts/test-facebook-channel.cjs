@@ -37,7 +37,7 @@ const context = platform => ({ params: Promise.resolve({ platform }) });
 const request = (platform, body, origin = 'http://localhost:3000') => new Request('http://localhost:3000/api/channels/' + platform,
   { method: 'POST', headers: { origin, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 function provider({ permissions = scopes, linkedId = instagramId, tasks = ['CREATE_CONTENT'], returnedPage = pageId, tokenPage = pageId, beforeIdentity,
-  exchangePayload = { access_token: longUserToken, expires_in: lifetime }, exchangeError, initialUser = userToken, afterExchange, clientSecret = 'fixture-secret' } = {}) {
+  exchangePayload = { access_token: longUserToken, expires_in: lifetime }, exchangeError, initialUser = userToken, afterExchange, clientSecret = 'fixture-secret', clientId = 'fixture-app-id', tokenMetadata } = {}) {
   const requests = []; let currentUser = initialUser;
   global.fetch = async (value, options) => {
     const url = new URL(value); requests.push(url.pathname);
@@ -47,10 +47,15 @@ function provider({ permissions = scopes, linkedId = instagramId, tasks = ['CREA
     if (url.pathname === '/v26.0/oauth/access_token') {
       assert.equal(requests.length, 5, 'The exact linked Page, scopes and content task must verify before token extension');
       assert.equal(url.searchParams.get('grant_type'), 'fb_exchange_token'); assert.equal(url.searchParams.get('fb_exchange_token'), userToken);
-      assert.equal(url.searchParams.get('client_id'), 'fixture-app-id'); assert.equal(url.searchParams.get('client_secret'), clientSecret);
+      assert.equal(url.searchParams.get('client_id'), clientId); assert.equal(url.searchParams.get('client_secret'), clientSecret);
       if (exchangeError) return Response.json({ error: exchangeError }, { status: 400 });
       currentUser = longUserToken; await afterExchange?.();
       return Response.json(exchangePayload);
+    }
+    if (url.pathname === '/v26.0/debug_token') {
+      assert.equal(options.headers.Authorization, `Bearer ${clientId}|${clientSecret}`);
+      assert.equal(url.searchParams.get('input_token'), currentUser);
+      return Response.json({ data: tokenMetadata });
     }
     const expected = url.pathname === '/v26.0/me' ? pageToken : currentUser;
     assert.equal(options.headers.Authorization, `Bearer ${expected}`);
@@ -72,6 +77,19 @@ after(() => {
   assert.equal(fs.realpathSync(path.dirname(temporary)), fs.realpathSync(os.tmpdir()));
   assert.match(path.basename(temporary), /^phoenix-facebook-channel-/);
   fs.rmSync(temporary, { recursive: true, force: true });
+});
+
+test('Facebook lists the extended User token deadline and Meta data-access expiry separately without exposing credentials', async () => {
+  const clientId = '1234567890';
+  fixture(instagram, undefined, { clientId, clientSecret: 'fixture-secret' });
+  const now = Date.now(), dataExpiry = Math.floor(now / 1000) + 90 * 86400;
+  const requests = provider({ clientId, tokenMetadata: { is_valid: true, app_id: clientId, expires_at: 0, data_access_expires_at: dataExpiry } });
+  await channels.connectFacebookPage();
+  const saved = await status('facebook');
+  assert.ok(Date.parse(saved.accessExpiresAt) >= now + lifetime * 1000 && Date.parse(saved.accessExpiresAt) <= Date.now() + lifetime * 1000);
+  assert.equal(saved.dataAccessExpiresAt, new Date(dataExpiry * 1000).toISOString());
+  assert.equal(requests.filter(item => item === '/v26.0/debug_token').length, 1);
+  for (const secret of [userToken, longUserToken, pageToken, 'fixture-secret']) assert.doesNotMatch(JSON.stringify(saved), new RegExp(secret));
 });
 
 test('Facebook connects only the verified linked Page and stores its separate Page token privately', async () => {

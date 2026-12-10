@@ -287,6 +287,28 @@ test('continuing narration cannot overrun a short source or replay it; a distinc
   assert.equal(unavailable.calls.checkpoints.at(-1).selected.length, 2);
 });
 
+test('a crab shot must match sideways walking rather than only the animal', async () => {
+  const narration = 'Many crabs move sideways because their legs reach out from the sides.';
+  const scene = { narration, query: 'crab moving sideways' };
+  const h = harness({ search: async () => [
+    footage(1, 'crab sitting under a rock', { duration: 12 }),
+    footage(2, 'crab walking on sand', { duration: 12 }),
+    footage(3, 'crab scuttling sideways on sand', { duration: 12 }),
+  ] });
+  assert.equal(semantics.natureNarratedQuery(narration, 'crab'), 'crab walking sideways');
+  assert.equal(h.storyboard.stockQueryMismatch(narration, 'crab standing still', 'crab'), 'the visible walking sideways action');
+  assert.equal(h.storyboard.stockQueryMismatch(narration, 'crab side-stepping', 'crab'), undefined);
+  const prepared = await h.preparation.prepareStockCreation({ ...natureInput([scene], 'crab', 8), narrationPresentation: 'measured-speech-v1' }, [scene], h.checkpoint);
+  assert.equal(prepared.input.storyboard[0].assetId, 3);
+  assert.equal(prepared.input.script, narration);
+
+  const missing = harness();
+  const motionScene = { ...scene, narration: 'See this crab walking sideways across the sand.' };
+  await assert.rejects(missing.automatic.selectAutomaticFootage([motionScene], 8, '9:16', async () => {}, undefined, undefined, undefined, { subject: 'crab', allowStill: true }),
+    /needs a matching video clip/);
+  assert.deepEqual(missing.calls.photos, [], 'a labelled photo cannot show the promised motion');
+});
+
 test('visible action evidence supports snail crawling without requiring anatomy, while rejecting still or different animals', () => {
   const h = harness(), options = { subject: 'snail' };
   assert.equal(h.storyboard.stockQueryMismatch(snailPlan[2].narration, 'snail crawling', 'snail'), undefined);
