@@ -249,6 +249,20 @@ test('general video suggestions use five fresh nature mini-docs with stable titl
   assert.equal(oldNatureCard.visualSubject, 'waterfall'); assert.notEqual(oldNatureCard.title, oldNatureCard.legacyTitle);
 });
 
+test('creation avoids unrelated padding and keeps previously declined IDs for saved history', () => {
+  const declined = ['catalogue-2-3', 'catalogue-6-0', 'catalogue-6-1', 'catalogue-8-3'];
+  for (const id of declined) assert.ok(resolveCreationRecommendation(id), 'A saved selection still resolves');
+  const empty = suggestionContext();
+  for (let cursor = 0; cursor < recommendationPool().length; cursor++) {
+    const result = personalizedCreationRecommendations(empty, cursor);
+    assert.ok(result.ideas.every(idea => !declined.includes(idea.id)));
+  }
+  const craft = suggestionContext([recentItem('bread', 'Shaping bread dough', 'general', { posted: true })]);
+  assert.equal(personalizedCreationRecommendations(craft, 0, [], 'General video').ideas.length, 0);
+  const broader = personalizedCreationRecommendations(craft).ideas;
+  assert.ok(broader.length > 0 && broader.every(idea => idea.basis === 'recent-content'));
+});
+
 test('saved response evidence is used only with enough matching workflow evidence and never called popular', () => {
   for (const [workflow, count, expected] of [['general', 2, true], ['general', 1, false], ['children-story', 8, false]]) {
     const result = personalizedCreationRecommendations(suggestionContext([], [], [{ topic: 'Wildlife panda videos', workflow, evidenceCount: count }]));

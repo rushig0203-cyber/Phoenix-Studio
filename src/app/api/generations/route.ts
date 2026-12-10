@@ -18,6 +18,7 @@ import { localSingingStatus } from "@/lib/localSinging";
 import { assertLocalRequest } from "@/lib/localRequest";
 import { readWritingSettings } from "@/lib/writingSettings";
 import { bookExcerptSchema } from "@/lib/bookAdaptation";
+import { requireBookIllustrationSettings } from "@/lib/bookIllustrationProvider";
 import { researchNews } from "@/lib/newsResearch";
 import { buildKidsStorySeries, inventKidsIdea, kidsRendererAvailable } from "@/lib/kidsRenderer";
 import { HINDI_KRISHNA_STORY_TITLE, KRISHNA_STORY_TITLE, krishnaStoryPreset } from "@/lib/krishnaStory";
@@ -84,7 +85,11 @@ export async function POST(request: Request) {
       if (data.topic.trim().length < 3 || data.newsId || data.recommendationId || data.script?.trim() || data.visualTerms?.length || data.autoIdea || data.batchCount !== 1) {
         return NextResponse.json({ error: "Enter a title and one book excerpt to create an illustrated video." }, { status: 400 });
       }
-      data.creationType = "children-story"; // Use the existing local illustration and timed-speech worker.
+      try { requireBookIllustrationSettings(); }
+      catch (error) {
+        return NextResponse.json({ error: error instanceof Error ? error.message : "Connect Cloudflare Workers AI Free in Writing settings to create book illustrations." }, { status: 503 });
+      }
+      data.creationType = "children-story"; // Reuse the local timed-speech and rendering worker.
       data.autoDuration = true;
       data.publishingFormat = "youtube-short";
       data.duration = 60;

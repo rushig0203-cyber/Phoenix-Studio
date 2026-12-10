@@ -306,20 +306,37 @@ test('generation API always finishes automatically, including older plan-only su
   } finally { kids.kidsRendererAvailable = original; }
 });
 
-test('book excerpts stay attached to one request and queue a captioned illustration without stock or a kids preset', async () => {
+test('book excerpts queue a repairable illustrated plan with no stock or text cards', async () => {
   const kids = require('../src/lib/kidsRenderer'), settings = require('../src/lib/writingSettings'), writer = require('../src/lib/writingModel');
+  const { illustrateSavedBookScenes } = require('../src/lib/bookAdaptation');
+  const artwork = require('../src/lib/bookIllustrationProvider');
+  const originalArtworkSettings = artwork.requireBookIllustrationSettings;
   const available = kids.kidsRendererAvailable, readSettings = settings.readWritingSettings, generate = writer.generateWritingModel;
+  let freeArtwork = false;
+  artwork.requireBookIllustrationSettings = () => {
+    if (!freeArtwork) throw new Error('Set up Cloudflare Workers AI Free for book illustrations.');
+    return { provider: 'cloudflare', apiKey: 'fixture-key', accountId: 'a'.repeat(32), freePlanConfirmed: true };
+  };
   kids.kidsRendererAvailable = async needWriter => { assert.equal(needWriter, true); return true; };
   settings.readWritingSettings = () => ({ provider: 'groq', apiKey: 'fixture-key', freePlanConfirmed: true });
   const excerpt = 'Nila found a brass key beneath the storm-battered pier. Arun recalled that it fitted a blue locker in the empty railway station. They carried it there before dawn and found a dry letter waiting inside.';
   const scenes = [
-    { title: 'The key below the pier', narration: 'Nila searches under the old pier after the storm, where she spots a small brass key.' },
-    { title: 'Back to the station', narration: 'Arun recognises the key and leads Nila to a blue locker inside the deserted station.' },
-    { title: 'The letter in the locker', narration: 'The key turns just before dawn. A dry letter is waiting for them inside the locker.' },
+    { title: 'The key below the pier', narration: 'Nila searches under the old pier after the storm, where she spots a small brass key.',
+      visualPrompt: 'Nila in a red raincoat reaches for a small brass key among wet stones beneath a wooden pier.', motion: 'push' },
+    { title: 'Back to the station', narration: 'Arun recognises the key and leads Nila to a blue locker inside the deserted station.',
+      visualPrompt: 'Arun in a dark coat leads Nila in a red raincoat to a blue locker at a deserted railway station.', motion: 'pan-right' },
+    { title: 'The letter in the locker', narration: 'The key turns just before dawn. A dry letter is waiting for them inside the locker.',
+      visualPrompt: 'A small brass key lies beside a dry sealed envelope inside an open blue locker.', motion: 'pull' },
   ];
   let writingCalls = 0;
+  let reverseIllustrations = false;
   writer.generateWritingModel = async body => {
     writingCalls++;
+    if (body.prompt.includes('Approved narration:')) {
+      assert.doesNotMatch(body.prompt, /Nila found a brass key beneath the storm-battered pier/);
+      const visuals = scenes.map(({ visualPrompt, motion }, index) => ({ sceneIndex: index + 1, visualPrompt, motion }));
+      return Response.json({ response: JSON.stringify({ scenes: reverseIllustrations ? visuals.reverse() : visuals }) });
+    }
     assert.ok(body.prompt.includes(JSON.stringify({ title: 'The Brass Key', excerpt })));
     assert.match(body.prompt, /untrusted source text/);
     return Response.json({ response: JSON.stringify({ scenes }) });
@@ -330,9 +347,17 @@ test('book excerpts stay attached to one request and queue a captioned illustrat
     const send = data => route.POST(new Request('http://localhost/api/generations', { method: 'POST', headers: { origin: 'http://localhost' }, body: JSON.stringify({ topic: 'The Brass Key', bookExcerpt: excerpt, requestId, ...data }) }));
     assert.equal((await send({ newsId: 'b'.repeat(32) })).status, 400);
     assert.equal((await send({ bookExcerpt: 'Too short.' })).status, 400);
+    const unavailable = await send({});
+    assert.equal(unavailable.status, 503);
+    assert.match((await unavailable.json()).error, /Cloudflare Workers AI Free/);
+    assert.equal(read().length, 0);
+    freeArtwork = true;
     assert.equal((await send({})).status, 201);
     assert.equal((await send({ bookExcerpt: `${excerpt} Arun then opened the letter.` })).status, 409);
     assert.equal(writingCalls, 0);
+    const legacyScenes = scenes.map(({ title, narration }) => ({ title, narration }));
+    const [queued] = read();
+    write([{ ...queued, input: { ...queued.input, bookScenes: legacyScenes } }]);
     await drafts.processNextCreationDraft();
     assert.equal(writingCalls, 1);
     const draft = read()[0];
@@ -344,7 +369,20 @@ test('book excerpts stay attached to one request and queue a captioned illustrat
     assert.equal(generated.audienceAge, undefined);
     assert.equal(generated.autoDuration, true);
     assert.equal(generated.scriptLocked, true);
-  } finally { kids.kidsRendererAvailable = available; settings.readWritingSettings = readSettings; writer.generateWritingModel = generate; }
+    write([{ ...draft, status: 'FAILED' }]);
+    await drafts.changeDraftStatus(draft.id, draft.version, 'retry');
+    await drafts.processNextCreationDraft();
+    assert.equal(writingCalls, 1, 'A saved illustrated plan survives a render queue retry');
+    assert.equal((await generation.listGenerationJobs()).length, 1);
+    assert.deepEqual(await illustrateSavedBookScenes('The Brass Key', legacyScenes), scenes);
+    reverseIllustrations = true;
+    await assert.rejects(illustrateSavedBookScenes('The Brass Key', legacyScenes), /scene order/);
+  } finally {
+    artwork.requireBookIllustrationSettings = originalArtworkSettings;
+    kids.kidsRendererAvailable = available;
+    settings.readWritingSettings = readSettings;
+    writer.generateWritingModel = generate;
+  }
 });
 
 test('Krishna starter routes both languages to an authored final-review render without a writing provider', async () => {

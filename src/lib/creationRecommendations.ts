@@ -220,6 +220,8 @@ const RECOMMENDATIONS: CreationRecommendation[] = [...seedRecommendations, ...ad
   audience: kind.startsWith("Children") ? "Ages 3–6" as const : kind === "Business video" ? "Working adults" as const : "General audience" as const,
 }))];
 const recommendationById = new Map(RECOMMENDATIONS.map(idea => [idea.id, idea]));
+// Keep these previously declined ideas resolvable for saved history.
+const excludedSuggestedIdeas = new Set(["catalogue-2-3", "catalogue-6-0", "catalogue-6-1", "catalogue-8-3"]);
 
 export function recommendationPool(): CreationRecommendation[] { return [...RECOMMENDATIONS]; }
 
@@ -319,7 +321,7 @@ export function personalizedCreationRecommendations(context: SuggestionContext, 
   const recentSubjects = new Set(recent.flatMap(item => item.subjects));
   const recentTitles = new Set(recent.map(item => canonicalRecommendationKey(headline(item.title))));
   const epoch = Math.floor(context.now / RECOMMENDATION_REFRESH_MS);
-  const candidates = RECOMMENDATIONS.filter(idea => idea.kind === preferredKind && (!miniDocMode || !!MINI_DOC_VISUAL_SUBJECTS[idea.id])
+  const candidates = RECOMMENDATIONS.filter(idea => idea.kind === preferredKind && !excludedSuggestedIdeas.has(idea.id) && (!miniDocMode || !!MINI_DOC_VISUAL_SUBJECTS[idea.id])
     && !recentTitles.has(canonicalRecommendationKey(headline(idea.title)))
     && (preferredKind.startsWith("Children") || !subjects(`${idea.topicKey} ${headline(idea.title)}`).some(subject => recentSubjects.has(subject)))).map((idea, index) => {
     const tags = interests(`${idea.topicKey} ${headline(idea.title)}`, recommendationWorkflow(idea));
@@ -350,13 +352,9 @@ export function personalizedCreationRecommendations(context: SuggestionContext, 
   }
   const nearby = candidates.find(item => !used.has(item.idea.topicKey) && (leadingInterest === "wildlife"
     ? !item.tags.includes("wildlife") && item.tags.includes("nature") && ["Nature & places", "Science & curiosity"].includes(item.idea.category)
-    : item.score === 0 && (!leadingInterest || leadingInterest !== "nature" || item.tags.includes("science"))));
+    : leadingInterest === "nature" && item.tags.includes("science")));
   if (nearby && ideas.length < limit) { ideas.push(miniDocMode ? { ...natureMiniDoc(nearby.idea)!, reason: nearby.idea.reason, basis: nearby.idea.basis } : nearby.idea); used.add(nearby.idea.topicKey); }
   for (const candidate of relevant) {
-    if (ideas.length === limit) break;
-    if (!used.has(candidate.idea.topicKey)) { ideas.push(miniDocMode ? { ...natureMiniDoc(candidate.idea)!, reason: candidate.idea.reason, basis: candidate.idea.basis } : candidate.idea); used.add(candidate.idea.topicKey); }
-  }
-  for (const candidate of candidates) {
     if (ideas.length === limit) break;
     if (!used.has(candidate.idea.topicKey)) { ideas.push(miniDocMode ? { ...natureMiniDoc(candidate.idea)!, reason: candidate.idea.reason, basis: candidate.idea.basis } : candidate.idea); used.add(candidate.idea.topicKey); }
   }

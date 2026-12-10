@@ -33,7 +33,7 @@ test('book exports use measured Windows speech without loading VoiceStudio or th
   const fs=require('node:fs'),os=require('node:os');
   const previous=process.cwd(),directory=fs.mkdtempSync(path.join(os.tmpdir(),'phoenix-scene-timing-test-'));
   const savedFetch=global.fetch,environment=Object.fromEntries(['PHOENIX_KIDS_STOCK_BACKGROUNDS','PHOENIX_FFMPEG_PATH','PHOENIX_FFPROBE_PATH'].map(key=>[key,process.env[key]]));
-  let studio,animation,savedVoice,savedAnimation;
+  let studio,animation,savedVoice,savedAnimation,provider,checker,originalImage,originalSettings,originalCheck;
   const scenes=['Bunny said, “Look!”','Bear waited.'];let captured; const sourceDuration=20;
   try {
     process.chdir(directory);process.env.PHOENIX_KIDS_STOCK_BACKGROUNDS='0';
@@ -64,12 +64,26 @@ test('book exports use measured Windows speech without loading VoiceStudio or th
     assert.equal(timing.captionTiming,'voicestudio-phrase-boundaries');
 
     studio.synthesizeVoiceStudio=async()=>{throw Error('Book export must work with VoiceStudio unavailable');};
-    const {bookSceneCardSvg}=require('../src/lib/bookSceneCards');
-    assert.doesNotMatch(bookSceneCardSvg('Read & learn','A <path> opens',720,1280,0),/<path> opens/);
-    assert.match(bookSceneCardSvg('Read & learn','A <path> opens',720,1280,0),/A &lt;path&gt; opens/);
+    provider=require('../src/lib/bookIllustrationProvider'); checker=require('../src/lib/bookVisualVerification');
+    originalImage=provider.generateBookIllustration; originalSettings=provider.requireBookIllustrationSettings; originalCheck=checker.checkBookIllustration;
+    provider.requireBookIllustrationSettings=()=>({provider:"cloudflare"});
+    let requests=0,verdicts=0;
+    provider.generateBookIllustration=async(_settings,{prompt,reference})=>{
+      requests++;
+      assert.match(prompt,/No words, titles/);
+      assert.equal(Boolean(reference),requests>2);
+      if(reference) assert.ok(reference.length<120000);
+      const sharp=require("sharp");
+      return sharp({create:{width:576,height:1024,channels:3,background:{r:40*requests,g:30,b:200}}}).png().toBuffer();
+    };
+    checker.checkBookIllustration=async(_settings,jpeg,narration,description)=>{
+      verdicts++; assert.equal(jpeg[0],255);assert.ok(narration&&description);
+      return {matches:verdicts!==1,reason:"Mock visual verdict"};
+    };
     const bookScenes=[
-      {title:'A lantern in the garden',narration:'The gardener raised a lantern and walked along the path. The wind moved the leaves.'},
-      {title:'The gate swings open',narration:'Beside the tall hedge, the gate swung open. She held it still until the wind died down.'},
+      {title:'A lantern in the garden',narration:'The gardener raised a lantern and walked along the path. The wind moved the leaves.',visualPrompt:'The gardener carries a warm lantern while stepping along a leafy stone path.',motion:'push'},
+      {title:'The gate swings open',narration:'Beside the tall hedge, the gate swung open. She held it still until the wind died down.',visualPrompt:'The same gardener braces an open wooden gate against the wind beside a tall hedge.',motion:'pan-left'},
+      {title:'The lantern comes home',narration:'She carried the lamp indoors and set it beside the door.',visualPrompt:'The same gardener puts the same warm lantern onto a shelf just inside the front door.',motion:'pull'},
     ];
     const narration=bookScenes.map(scene=>scene.narration);
     const result=await renderKidsVideo('book-timing-fixture',{
@@ -77,7 +91,9 @@ test('book exports use measured Windows speech without loading VoiceStudio or th
       script:narration.join(' '),bookScenes,publishingFormat:'youtube-short',
     },async()=>{});
     const bookDir=path.dirname(result.file);
-    assert.equal(result.visualMode,'book-scene-cards');
+    assert.equal(result.visualMode,'book-illustrations');
+    assert.equal(requests,4,'One rejected shot is remade once');
+    assert.equal(verdicts,4);
     const bookTiming=JSON.parse(fs.readFileSync(path.join(bookDir,'audio-timing.json'),'utf8'));
     assert.equal(bookTiming.captionTiming,'speech-engine-word-onsets');
     assert.equal(bookTiming.visualSceneTiming,'speech-engine-word-onsets');
@@ -90,12 +106,25 @@ test('book exports use measured Windows speech without loading VoiceStudio or th
     const measuredScenes=measuredKidsCaptionCues(narration,parseSpeechTiming(recorded),bookTiming.sourceSeconds,bookTiming.sourceSeconds);
     assert.ok(measuredScenes);
     assert.equal(sceneDurations.length,bookScenes.length);
-    assert.ok(Math.abs(sceneDurations[0]-measuredScenes[1].start)<.001);
-    assert.ok(Math.abs(sceneDurations.reduce((total,seconds)=>total+seconds,0)-bookTiming.sourceSeconds)<.001);
+    let cut=0;
+    for(let i=0;i<sceneDurations.length;i++){
+      assert.ok(i===0||Math.abs(cut-measuredScenes[i].start)<=1/48+.002);
+      cut+=sceneDurations[i];
+      assert.ok(fs.statSync(path.join(bookDir,'book-shot-'+(i+1)+'.jpg')).size>1000);
+    }
+    assert.ok(Math.abs(cut-bookTiming.sourceSeconds)<=1/24+.002);
+    const reused=[];
+    const {prepareBookPictures}=require('../src/lib/bookPictures');
+    await prepareBookPictures({directory:bookDir,scenes:bookScenes,cues:measuredScenes,duration:bookTiming.sourceSeconds,width:720,height:1280,fps:24,onStage:async()=>{},encodeShot:async(...args)=>reused.push(args)});
+    assert.equal(reused.length,3);
+    assert.equal(requests,4,'Valid saved illustrations should resume without a new generation');
+    assert.equal(verdicts,4,'Valid saved illustrations should resume without another verification');
     assert.ok(!fs.existsSync(path.join(bookDir,'music.wav')));
     assert.ok(fs.statSync(path.join(bookDir,'clean.mp4')).size>0);
   } finally {
     if(savedVoice)studio.synthesizeVoiceStudio=savedVoice;if(savedAnimation)animation.prepareKidsAnimation=savedAnimation;global.fetch=savedFetch;
+    if(provider){provider.generateBookIllustration=originalImage;provider.requireBookIllustrationSettings=originalSettings;}
+    if(checker)checker.checkBookIllustration=originalCheck;
     for(const [key,value] of Object.entries(environment)){if(value===undefined)delete process.env[key];else process.env[key]=value;}
     process.chdir(previous);assert.equal(fs.realpathSync(path.dirname(directory)),fs.realpathSync(os.tmpdir()));assert.ok(!fs.lstatSync(directory).isSymbolicLink());
     fs.rmSync(directory,{recursive:true,force:true});

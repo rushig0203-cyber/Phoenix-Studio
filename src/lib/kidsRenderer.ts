@@ -6,7 +6,7 @@ import { reviewRoot } from "./reviewFiles";
 import { requireSongAudio, songAudioPath } from "./songAudio";
 import { preparePixabayAnimationBackground, type PixabayAnimationCredit } from "./pixabayAnimation";
 import { prepareKidsAnimation, KIDS_ANIMATION_FPS, type KidsAnimationKind } from "./kidsAnimation";
-import { prepareBookSceneCards } from "./bookSceneCards";
+import { BookIllustrationQualityError, prepareBookPictures } from "./bookPictures";
 import type { BookScene } from "./bookAdaptation";
 import { isKrishnaStoryTopic, krishnaStoryPreset } from "./krishnaStory";
 import { getCreativeGuidance } from "./qualityManager";
@@ -67,7 +67,7 @@ export type KidsRenderResult = {
   width: number;
   height: number;
   format: "9:16" | "16:9";
-  visualMode: "pixabay-animation" | "procedural-cartoon" | "book-scene-cards";
+  visualMode: "pixabay-animation" | "procedural-cartoon" | "book-illustrations";
   visualSources: PixabayAnimationCredit[];
   managerGuidance: CreativeGuidance;
 };
@@ -834,8 +834,9 @@ export async function renderKidsVideo(
   onProgress: Progress
 ): Promise<KidsRenderResult> {
   const bookScenes = input.bookScenes;
+  const outputFps = bookScenes ? 24 : OUTPUT_FPS;
   if (bookScenes && (!bookScenes.length || bookScenes.length > 8 || input.creationType === "children-song" || !input.autoDuration || !input.script?.trim())) {
-    throw new Error("The saved book adaptation needs its scene headings and finished narration. Reopen the draft.");
+    throw new Error("The saved book adaptation needs its illustrated scenes and finished narration. Reopen the draft.");
   }
   if (!Number.isFinite(input.duration) || input.duration < 20 || input.duration > 210) {
     throw new Error("Children's video duration must be between 20 and 210 seconds.");
@@ -927,11 +928,16 @@ export async function renderKidsVideo(
     ? voiceStudioCues({ source: "voicestudio-phrase-boundaries", cues: studioVoice.cues }, captions, narrationSeconds, targetSeconds)
     : speechTiming ? measuredKidsCaptionCues(captions, speechTiming, narrationSeconds, targetSeconds) : null;
   const spokenCues = measuredCues || kidsCaptionCues(captions, targetSeconds);
-  const cues = mergeBriefKidsCaptions(spokenCues);
   const measuredScenes = sceneNarration?.length
     ? speechTiming && measuredKidsCaptionCues(sceneNarration, speechTiming, narrationSeconds, targetSeconds)
       || studioVoice && measuredCues && regroupKidsPhraseCues(sceneNarration, measuredCues)
     : null;
+  if (bookScenes && (!measuredCues || !measuredScenes)) {
+    throw new BookIllustrationQualityError("Windows voice could not match the caption and scene words to the recording. The book adaptation is saved.");
+  }
+  const cues = bookScenes && measuredScenes
+    ? measuredScenes.flatMap(scene => mergeBriefKidsCaptions(spokenCues.filter(cue => cue.start >= scene.start - .000001 && cue.start < scene.end - .000001)))
+    : mergeBriefKidsCaptions(spokenCues);
   const visualCues = sceneNarration?.length ? measuredScenes || kidsCaptionCues(sceneNarration, targetSeconds) : spokenCues;
   const visualSceneTiming = (sceneNarration?.length ? measuredScenes : measuredCues)
     ? studioVoice ? "voicestudio-phrase-boundaries" : "speech-engine-word-onsets" : "estimated-word-weighted";
@@ -967,7 +973,20 @@ export async function renderKidsVideo(
 
   if (bookScenes) {
     await onProgress(38, `Drawing ${bookScenes.length} book scenes`);
-    await prepareBookSceneCards(directory, input.topic, bookScenes, visualCues, targetSeconds, width, height);
+    await prepareBookPictures({
+      directory, scenes: bookScenes, cues: measuredScenes!, duration: targetSeconds, width, height, fps: outputFps,
+      onStage: stage => onProgress(38, stage),
+      async encodeShot(image, video, frames, motion) {
+        const progress = "on/" + Math.max(1, frames - 1);
+        const zoom = motion === "push" ? "1.035+.095*"+progress : motion === "pull" ? "1.13-.095*"+progress : "1.10";
+        const center = motion === "pan-left" ? ".82-.64*"+progress : motion === "pan-right" ? ".18+.64*"+progress : ".5";
+        const filter = "scale="+(width*2)+":"+(height*2)+",zoompan=z="+zoom+":x=(iw-iw/zoom)*("+center+"):y=(ih-ih/zoom)*.46:d="+frames+":s="+width+"x"+height+":fps="+outputFps+",setsar=1";
+        await run(ffmpeg, ["-hide_banner", "-loglevel", "error", "-y", ...FFMPEG_FILTER_RESOURCE_ARGS, "-threads", "1",
+          "-i", image, "-vf", filter, "-frames:v", String(frames), "-an", "-c:v", "libx264",
+          "-preset", "veryfast", "-crf", "19", ...FFMPEG_ENCODER_RESOURCE_ARGS, "-pix_fmt", "yuv420p", "-video_track_timescale", "24000", video],
+        { cwd: directory, timeoutMs: 180_000 });
+      },
+    });
   } else if (cast) {
     await onProgress(
       38,
@@ -997,14 +1016,13 @@ export async function renderKidsVideo(
   );
 
   await onProgress(58, bookScenes ? "Encoding book scenes with narration" : `Animating ${animationBackground ? "licensed backgrounds and original characters" : "original scenes"}, mixing clear audio, and burning captions`);
-  // The ASS file declares the exact render dimensions, font size, and top-safe
-  // placement so captions cannot drift over the recurring characters.
+  // The ASS geometry places subtitles inside the safe margins for this layout.
   const subtitle = "subtitles=captions.ass";
   const picture = animationBackground
     ? `[3:v]scale=${width}:${height}:force_original_aspect_ratio=increase:flags=fast_bilinear,crop=${width}:${height},fps=${OUTPUT_FPS},trim=duration=${targetSeconds},setpts=PTS-STARTPTS[bg];` +
       `[0:v]scale=${width}:${height}:flags=fast_bilinear,fps=${OUTPUT_FPS},format=rgba[fg];[bg][fg]overlay=0:0:shortest=1`
     : `[0:v]scale=${width}:${height}:flags=fast_bilinear`;
-  const filter = `${picture},setsar=1,fps=${OUTPUT_FPS},trim=duration=${targetSeconds},setpts=PTS-STARTPTS[v];` + audioFilter;
+  const filter = `${picture},setsar=1,fps=${outputFps},trim=duration=${targetSeconds},setpts=PTS-STARTPTS[v];` + audioFilter;
   const renderProgress = ffmpegProgressReporter(targetSeconds, onProgress, 58, 82);
   const renderTimeoutMs = clamp(Math.ceil(targetSeconds * 3_500), 360_000, 900_000);
   try {
@@ -1076,7 +1094,7 @@ export async function renderKidsVideo(
     : "original 2D animation with moving limbs, expressions, and caption-matched action props";
   const timingNote = studioVoice ? "Caption starts use measured VoiceStudio phrase boundaries." : measuredCues ? "Caption starts use measured speech-engine word events." : "Caption timings are word-weighted estimates, not measured word alignment.";
   const reason = bookScenes
-    ? `${textCheck.reason} ${bookScenes.length} original 2D book scene cards with local narration. ${timingNote} Review the adaptation and visuals before posting.`
+    ? `${textCheck.reason} ${bookScenes.length} checked 2D story illustrations with camera motion and local narration. ${timingNote} Review the adaptation and visuals before posting.`
     : `${textCheck.reason} Render: ${visualDescription}, ${finalDuration.toFixed(1)}-second ${rendered.video.codec_name}/${rendered.audio.codec_name} MP4. ${song ? generatedSong ? "Uses generated audio at its original pitch and speed. " : "Uses supplied audio at its original pitch and speed. " : ""}${timingNote} ${performanceFrames ? "Cast mouths follow the recorded speech visemes." : "Measured mouth events were unavailable."} Needs your visual and listening review.`;
   return {
     file: output,
@@ -1090,7 +1108,7 @@ export async function renderKidsVideo(
     width,
     height,
     format,
-    visualMode: bookScenes ? "book-scene-cards" : animationBackground ? "pixabay-animation" : "procedural-cartoon",
+    visualMode: bookScenes ? "book-illustrations" : animationBackground ? "pixabay-animation" : "procedural-cartoon",
     visualSources: animationBackground?.credits || [],
     managerGuidance,
   };

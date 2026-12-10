@@ -135,10 +135,10 @@ test('selected news submits the displayed report once and only accepts a real du
   assert.equal(JSON.parse(h.requests[0].body).newsId, 'a'.repeat(32)); assert.equal(JSON.parse(h.requests[0].body).recommendationId, undefined); assert.ok(h.requests[0].signal);
   assert.equal(h.started.length, 1);
 });
-test('choosing the Hindi Krishna starter submits the displayed title and requests natural timing', async () => {
+test('typing the Hindi Krishna title submits the same words and requests natural timing', async () => {
   const h = harness('AICreation', async () => Response.json({ draftIds: ['12345678-1234-4234-8234-123456789abc'], count: 1 }));
   nodes(h.tree).find(n => n.type === 'details' && text(n).includes('Explore suggestions')).props.onToggle({ currentTarget: { open: true } }); h.render();
-  nodes(h.tree).find(n => n.type === 'button' && text(n) === krishna.HINDI_KRISHNA_STORY_TITLE).props.onClick(); h.render();
+  nodes(h.tree).find(n => n.type === 'textarea').props.onChange({ target: { value: krishna.HINDI_KRISHNA_STORY_TITLE } }); h.render();
   assert.match(h.text, new RegExp(krishna.HINDI_KRISHNA_STORY_TITLE));
   h.submit(); await h.flush();
   const request = JSON.parse(h.requests[0].body);
@@ -217,22 +217,21 @@ test('Hindi generation can create fresh lyrics while a recording still needs act
   choose(songIdeas[0]);
   assert.equal(nodes(h.tree).find(node=>node.type==='button'&&node.props.type==='submit').props.disabled,true,'An existing recording cannot use lyrics left inactive by a different topic');
 });
-test('child suggestions use the current kind and fixed starters stay in a closed example disclosure',()=>{
+test('story suggestions use the current kind without a redundant examples menu',()=>{
   const h=harness('AICreation',()=>assert.fail('Selecting inspiration must not create a job'),{initialKind:"Children's short story",initialSuggestionsOpen:true});
   assert.equal(nodes(h.tree).find(node=>node.type==='Recommendations').props.kind,"Children's short story");
-  const examples=nodes(h.tree).find(node=>node.type==='details'&&text(node).startsWith('Starter examples'));
-  assert.ok(examples);assert.notEqual(examples.props.open,true);
-  assert.ok(nodes(examples).some(node=>node.type==='button'&&text(node)===krishna.KRISHNA_STORY_TITLE));
+  assert.doesNotMatch(h.text, /Starter examples/);
+  assert.ok(nodes(h.tree).some(node=>node.type==='NewsIdeas'));
   const general=harness('AICreation',()=>assert.fail('Opening suggestions must not create a job'),{initialSuggestionsOpen:true});
   assert.equal(nodes(general.tree).find(node=>node.type==='Recommendations').props.kind,'General video');
 });
-test('generic Krishna edits and explicit starter selection preserve an intentionally chosen series',async()=>{
+test('manual Krishna titles preserve an intentionally chosen series',async()=>{
   const h=harness('AICreation',async()=>Response.json({draftIds:['12345678-1234-4234-8234-123456789abc'],count:10}),{initialKind:"Children's short story",initialTopic:'Krishna and a lost flute',initialSuggestionsOpen:true});
   const quantity=()=>nodes(nodes(h.tree).find(node=>node.type==='label'&&text(node).startsWith('Output quantity'))).find(node=>node.type==='select');
   quantity().props.onChange({target:{value:'10'}});h.render();
   nodes(h.tree).find(node=>node.type==='textarea').props.onChange({target:{value:'Krishna'}});h.render();
   assert.equal(quantity().props.value,10);
-  nodes(h.tree).find(node=>node.type==='button'&&text(node)===krishna.KRISHNA_STORY_TITLE).props.onClick();h.render();
+  nodes(h.tree).find(node=>node.type==='textarea').props.onChange({target:{value:krishna.KRISHNA_STORY_TITLE}});h.render();
   assert.equal(quantity().props.value,10);
   h.submit();await h.flush();const request=JSON.parse(h.requests.at(-1).body);
   assert.equal(request.topic,krishna.KRISHNA_STORY_TITLE);assert.equal(request.batchCount,10);

@@ -9,7 +9,7 @@ import StudioActivity from "./StudioActivity";
 import type { NewsIdea } from "@/lib/newsResearch";
 import { applyRecommendationToForm, resolveCreationRecommendation, type CreationKind, type CreationRecommendation } from "@/lib/creationRecommendations";
 import { creationIntent } from "@/lib/creationIntent";
-import { HINDI_KRISHNA_STORY_TITLE, KRISHNA_STORY_TITLE, krishnaStoryPreset } from "@/lib/krishnaStory";
+import { krishnaStoryPreset } from "@/lib/krishnaStory";
 import {
   publishingProfile,
   type PublishingFormat,
@@ -248,7 +248,7 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
           <label className="block text-sm font-semibold">Book or story title<input className="mt-1 w-full rounded-xl border bg-background p-2 font-normal" value={bookTitle} maxLength={120} onChange={event => setBookTitle(event.target.value)} /></label>
           <label className="block text-sm font-semibold">Add a text file <span className="font-normal text-muted-foreground">(.txt or .md)</span><input className="mt-1 block w-full text-sm font-normal" type="file" accept=".txt,.md,text/plain,text/markdown" disabled={readingBook || busy} onChange={event => { void readExcerpt(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} /></label>
           <label className="block text-sm font-semibold">Or paste an excerpt<textarea className="mt-1 w-full rounded-xl border bg-background p-2 font-normal" rows={6} value={bookExcerpt} maxLength={5000} onChange={event => setBookExcerpt(event.target.value)} /></label>
-          <p className="text-xs text-muted-foreground">Use one passage, up to 5,000 characters. Phoenix adapts it with your selected writing provider and makes a narrated 2D video with illustrated scene cards. The finished video opens for review.</p>
+          <p className="text-xs text-muted-foreground">Use one passage, up to 5,000 characters. Phoenix turns it into 2D illustrations with timed narration and subtitles, ready for review. Your configured writing providers receive the title and excerpt. Your Cloudflare Workers AI Free account receives scene descriptions and generated reference art.</p>
         </div> : <>
         {kind === "Children's song" ? <section className="space-y-3 border-b border-border pb-4">
           <h4 className="font-semibold">Real singing + music</h4>
@@ -290,10 +290,13 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
           <>
             <details open={suggestionsOpen} onToggle={event => setSuggestionsOpen(event.currentTarget.open)} className="py-1">
               <summary className="cursor-pointer text-sm font-semibold">Explore suggestions</summary>
-              {suggestionsOpen ? <><RecommendedIdeas kind={kind} active={active} creationActivityAt={creationActivityAt} onChoose={chooseRecommendation} /><details className="mt-3 text-sm"><summary className="cursor-pointer font-semibold">News reports</summary><NewsIdeas onChoose={chooseNews} /></details>
-                <details className="mt-3 text-sm"><summary className="cursor-pointer font-semibold">Starter examples</summary><div className="mt-3 flex flex-wrap gap-2">
-                  {[KRISHNA_STORY_TITLE, HINDI_KRISHNA_STORY_TITLE].map(title => <Button key={title} type="button" variant="outline" size="sm" onClick={() => { changeTopic(title); setSuggestionsOpen(false); setIdeaOpen(false); }}>{title}</Button>)}
-                </div></details></> : null}
+              {suggestionsOpen ? <>
+                <RecommendedIdeas kind={kind} active={active} creationActivityAt={creationActivityAt} onChoose={chooseRecommendation} />
+                <details className="mt-3 text-sm">
+                  <summary className="cursor-pointer font-semibold">News reports</summary>
+                  <NewsIdeas onChoose={chooseNews} />
+                </details>
+              </> : null}
             </details>
             {selectedRecommendation ? <section aria-label="Selected idea" className="border-l-2 border-primary py-2 pl-4">
               <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
