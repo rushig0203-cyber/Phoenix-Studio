@@ -15,7 +15,7 @@ const noFile = (error: unknown) => (error as NodeJS.ErrnoException).code === "EN
 export class BookIllustrationQualityError extends Error {}
 
 // A straight pale footer with sparse dark strokes is a frequent synthetic book-page artifact.
-async function hasPaperFooter(sharp: typeof import("sharp"), picture: Buffer) {
+async function hasPaperFooter(sharp: (typeof import("sharp"))["default"], picture: Buffer) {
   const columns = 80, rows = 144;
   const grayscale = await sharp(picture).resize(columns, rows).greyscale().raw().toBuffer();
   const light = Array.from({ length: rows }, (_, y) => {
