@@ -61,7 +61,7 @@ test('home shows creation workflows followed by inline Jobs, with Library and ch
   assert.match(info, /Updates every three seconds[\s\S]*Active includes preparation and rendering/);
 });
 
-test('creation loads compact recommendations from saved work without automatic generation', () => {
+test('recommendation logic and its loading state remain available independently of Create a Video', () => {
   const { creationRecommendations } = require('../src/lib/creationRecommendations');
   const first = creationRecommendations(), next = creationRecommendations(first.memory);
   assert.equal(first.ideas.length, 6);
@@ -74,13 +74,23 @@ test('creation loads compact recommendations from saved work without automatic g
   assert.doesNotMatch(html, /Use idea:/, 'Do not flash unrelated catalogue ideas before saved context arrives');
   assert.match(html, /Your saved videos and feedback guide these ideas/);
   assert.match(html, /Select an idea, then click Create video/);
-  const creation = renderToStaticMarkup(React.createElement(require('../src/components/AICreation').default, { onClose() {}, onStarted() {} }));
-  assert.match(creation, /Explore suggestions/);
-  assert.match(creation, /Narration &amp; visual brief \(optional\)/);
-  assert.doesNotMatch(creation, /aria-label="Recommended ideas"|Creation type|<details open/);
-  assert.doesNotMatch(creation, /href="#ideas"/);
-  assert.doesNotMatch(creation, /Publishing format|Length per video/);
-  assert.match(creation, /Review the finished video before posting/);
+});
+
+test('Create a Video defaults to a book excerpt while old bookmarks still open their custom idea', () => {
+  const Creation = require('../src/components/AICreation').default;
+  const callbacks = { onClose() {}, onStarted() {} };
+  const book = renderToStaticMarkup(React.createElement(Creation, callbacks));
+  assert.match(book, /Book or story title/);
+  assert.match(book, /Or paste an excerpt/);
+  assert.match(book, /Create book video/);
+  assert.doesNotMatch(book, /Describe your video|Narration &amp; visual brief/);
+  const idea = renderToStaticMarkup(React.createElement(Creation, { ...callbacks, initialTopic: 'How otters swim' }));
+  assert.match(idea, /How otters swim/);
+  assert.match(idea, /Narration &amp; visual brief/);
+  assert.match(idea, /Review the finished video before posting/);
+  for (const html of [book, idea]) {
+    assert.doesNotMatch(html, /Explore suggestions|Recommended ideas|More ideas|Other categories|News reports|Choose a story idea|Publishing format|Length per video/);
+  }
   const source = require('node:fs').readFileSync(path.join(__dirname,'../src/components/AICreation.tsx'),'utf8');
   assert.match(source,/autoDuration: true/);
   assert.match(source,/open=\{ideaOpen\}/);

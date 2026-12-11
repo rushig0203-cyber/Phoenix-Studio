@@ -82,7 +82,9 @@ test("Jobs Watch keeps an open player while polled posting text advances from ab
   global.clearTimeout = id => timers.delete(id);
   global.setInterval = (callback, delay) => schedule(intervals, callback, delay);
   global.clearInterval = id => intervals.delete(id);
+  const session = new Map();
   global.window = { location: { hash: "#jobs", search: "" }, scrollTo() {},
+    sessionStorage: { getItem: key => session.get(key) || null, setItem: (key, value) => session.set(key,value), removeItem: key => session.delete(key) },
     setTimeout: global.setTimeout, clearTimeout: global.clearTimeout,
     addEventListener: addListener, removeEventListener: removeListener };
   global.document = { hidden: false, getElementById: () => ({ scrollIntoView() {} }), addEventListener: addListener, removeEventListener: removeListener };
@@ -91,16 +93,17 @@ test("Jobs Watch keeps an open player while polled posting text advances from ab
     outputs: { youtube: { filename: "fixture.mp4", duration: 60, width: 720, height: 1280 } },
     delivery: { platform: "youtube" }, quality: { postCopy: "Generic travel draft.", hashtags: ["#Travel"], captions: [] },
   };
-  let latest = original, includeFile = true;
+  let latest = original, includeFile = true, bookDraft = null, bookVideo = null;
   global.fetch = async (url, options = {}) => {
     requests.push({ url, ...options });
     assert.ok(!options.method || options.method === "GET", "Preview refresh must not mutate or analyze anything");
-    if (url === "/api/review-files") return Response.json(includeFile ? [latest] : []);
+    if (url === "/api/review-files") return Response.json([...(includeFile ? [latest] : []), ...(bookVideo ? [bookVideo] : [])]);
     if (url === "/api/generations") return Response.json([{ id: original.id, status: "COMPLETED", progress: 100,
       stage: "Finished", retryCount: 0, createdAt: "2026-10-02T01:00:00Z", project: { title: original.title } }]);
     if (url === "/api/source-processing?statusOnly=1") return Response.json({ jobs: [] });
     if (url === "/api/studio-health") return Response.json({ worker: { state: "healthy" }, resources: {} });
-    if (url === "/api/review-edits" || url === "/api/creation-drafts") return Response.json([]);
+    if (url === "/api/creation-drafts") return Response.json(bookDraft ? [bookDraft] : []);
+    if (url === "/api/review-edits") return Response.json([]);
     assert.fail(`Unexpected request: ${url}`);
   };
   const dialog = { open: false, showModal() { modalShows++; this.open = true; }, close() { modalCloses++; this.open = false; } };
@@ -120,7 +123,7 @@ test("Jobs Watch keeps an open player while polled posting text advances from ab
   global.window.location.hash = '#create?mode=video'; emit('hashchange'); await dashboard.flush();
   assert.equal(workspace('video').props.hidden, false); assert.equal(workspace('clips').props.hidden, true);
   assert.equal(nodes(dashboard.tree, node => node.type?.name === 'SourceProcessor')[0].props.active, false, 'Hidden clip work pauses polling without removing its form');
-  assert.equal(nodes(dashboard.tree, node => node.type?.name === 'AICreation')[0].props.initialSuggestionsOpen, true);
+  assert.equal(nodes(dashboard.tree, node => node.type?.name === 'AICreation')[0].props.initialTopic, undefined, 'Default creation opens the book workflow');
   global.window.location.hash = '#create'; emit('hashchange'); await dashboard.flush();
   assert.equal(workspace('reels').props.hidden, false);
   assert.equal(nodes(dashboard.tree, node => node.type?.name === 'AICreation').length, 1, 'Visited creation form remains mounted across workspace navigation');
@@ -177,6 +180,26 @@ test("Jobs Watch keeps an open player while polled posting text advances from ab
   assert.equal(preview().props.file, selected, "A missing poll entry retains the selected preview snapshot");
   assert.equal(preview().key, identity.key);
   preview().props.onClose(); await dashboard.flush(); assert.equal(preview(), undefined);
+  const draftId = "c97d6a64-aed3-40c6-8e93-e145e2d24a4d";
+  const bookJobId = "15e7c6d8-f69d-4d12-ac77-865396ba4600";
+  global.window.location.hash = "#create?mode=video"; emit("hashchange"); await dashboard.flush();
+  const creation = nodes(dashboard.tree, node => node.type?.name === "AICreation")[0];
+  bookDraft = { id: draftId, status: "PLANNING", input: { topic: "The red bell" }, stage: "Planning the book adaptation", createdAt: "2026-10-02T01:10:00Z", scenes: [] };
+  creation.props.onStarted("Book video queued.", draftId); await dashboard.flush();
+  assert.equal(session.get("phoenix-book-review"), draftId, "Track exactly the accepted book");
+  assert.equal(preview(), undefined);
+  assert.ok(nodes(workspace("video"), node => node.props?.label === bookDraft.stage).length);
+  global.window.location.hash = "#create?mode=clips"; emit("hashchange"); await dashboard.flush();
+  bookDraft = { ...bookDraft, status: "APPROVED", approvedJobId: bookJobId };
+  bookVideo = { ...original, id: bookJobId, title: "The red bell" };
+  emit("focus"); await dashboard.flush();
+  assert.equal(preview(), undefined, "Finishing a book cannot interrupt another workspace");
+  global.window.location.hash = "#create?mode=video"; emit("hashchange"); await dashboard.flush();
+  assert.equal(preview().props.file.id, bookJobId, "The matching finished book opens by itself");
+  assert.equal(session.has("phoenix-book-review"), false, "Opening the result consumes the pending preview");
+  preview().props.onClose(); await dashboard.flush();
+  emit("focus"); await dashboard.flush();
+  assert.equal(preview(), undefined, "The same reel does not reopen after closing it");
   assert.ok(requests.every(request => !request.method || request.method === "GET"));
 });
 

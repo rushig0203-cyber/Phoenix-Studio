@@ -270,50 +270,35 @@ async function run() {
       && await highlights.isChecked() && await page.getByRole('button', { name: /^Make video:/ }).count() === 0);
     await capture('studio-clips');
     await workflows.getByRole('link', { name: 'Create a Video', exact: true }).click();
-    const creationIdeas = page.getByRole('button', { name: /^Use idea:/ });
-    await creationIdeas.first().waitFor();
-    const readAngles = () => creationIdeas.evaluateAll(buttons => buttons.map(button =>
-      Array.from(button.querySelectorAll('span'), line => line.textContent.trim())));
-    const initialAngles = await readAngles();
-    verify('Create a Video starts with five short nature mini-doc ideas and their angles', initialAngles.length === 5
-      && initialAngles.every(([title, angle]) => title?.length > 0 && title.length <= 60 && angle?.length > 0)
-      && await page.getByRole('heading', { level: 1, name: 'Create a video', exact: true }).isVisible(), initialAngles);
-    await workflows.getByRole('link', { name: 'Clip a Video', exact: true }).click();
-    await page.getByRole('heading', { level: 1, name: 'Clip your video', exact: true }).waitFor();
-    await Promise.all([
-      page.waitForResponse(response => response.ok() && response.url().includes('/api/content-suggestions?workflow=creation')),
-      workflows.getByRole('link', { name: 'Create a Video', exact: true }).click(),
-    ]);
-    await page.waitForFunction(previous => {
-      const first = document.querySelector('[data-creation-ideas][aria-busy="false"] button[aria-label^="Use idea:"]');
-      return !!first && first.getAttribute('aria-label') !== 'Use idea: ' + previous;
-    }, initialAngles[0][0]);
-    const visibleAngles = await readAngles();
-    verify('Reopening Create a Video gets new ideas without a refresh click', visibleAngles.length === 5
-      && visibleAngles.every(([title]) => !initialAngles.some(([previous]) => title === previous)), visibleAngles);
+    const bookForm = page.locator('[data-video-creation]');
+    const excerpt = bookForm.getByLabel('Or paste an excerpt');
+    await excerpt.waitFor();
+    const beforeIdeasReads = proof.apiReads.filter(read => read.includes('/api/content-suggestions?workflow=creation')).length;
+    verify('Create a Video opens directly on the book form with one create action',
+      await bookForm.getByRole('button', { name: 'From a book', exact: true }).getAttribute('aria-pressed') === 'true'
+      && await bookForm.getByRole('button', { name: 'Create book video', exact: true }).count() === 1
+      && await bookForm.getByText('Explore suggestions', { exact: true }).count() === 0
+      && await bookForm.getByRole('button', { name: /^Use idea:/ }).count() === 0);
+    await excerpt.fill('When the old bell rang, Mara opened the gate and looked down the road. A traveler came to the bridge and asked for a place to rest. Mara led the traveler back home.');
     await capture('studio-create-video');
-    await creationIdeas.first().click();
-    const selectedIdea = page.getByRole('region', { name: 'Selected idea', exact: true });
-    const selectedCreate = selectedIdea.getByRole('button', { name: 'Create video', exact: true });
-    await selectedCreate.waitFor();
-    verify('Selecting a nature idea shows its exact angle and focuses one Create action',
-      await selectedIdea.getByText(visibleAngles[0][0], { exact: true }).isVisible()
-      && await selectedIdea.getByText(visibleAngles[0][1], { exact: true }).isVisible()
-      && await page.getByRole('button', { name: 'Create video', exact: true }).count() === 1
-      && await selectedCreate.evaluate(button => button === document.activeElement));
-    await page.getByText('Edit your idea', { exact: true }).click();
-    await page.getByLabel('Your idea').fill('Krishna and Meera watch stars at night');
-    await page.getByText('Explore suggestions', { exact: true }).click();
-    await page.getByRole('button', { name: /^Use idea:/ }).first().waitFor();
-    verify('A new Krishna idea stays editable and does not force a series or the Butter Pot starter', await page.getByLabel('Your idea').inputValue() === 'Krishna and Meera watch stars at night'
-      && await page.getByLabel('Output quantity').inputValue() === '1');
+    await bookForm.getByRole('button', { name: 'From an idea', exact: true }).click();
+    const idea = bookForm.getByLabel('Your idea');
+    await idea.fill('Krishna and Meera watch stars at night');
+    verify('The manual mode keeps original ideas without showing suggestions',
+      await idea.inputValue() === 'Krishna and Meera watch stars at night'
+      && await bookForm.getByLabel('Output quantity').inputValue() === '1'
+      && await bookForm.getByRole('button', { name: /^Use idea:/ }).count() === 0);
     await capture('studio-create-krishna');
-    await page.getByLabel('Your idea').fill('An original Krishna flower song for children');
-    await page.getByRole('button', { name: /^Use idea:/ }).first().waitFor();
-    await page.getByLabel('Song language').selectOption('Hindi');
-    verify('Hindi songs keep lyrics optional and engine instructions collapsed', await page.getByRole('button', { name: /^Use idea:/ }).count() === 6
-      && await page.getByLabel('Lyrics, one line at a time').getAttribute('required') === null
-      && await page.getByText('Song options & engine details', { exact: true }).locator('..').getAttribute('open') === null);
+    await bookForm.getByRole('button', { name: 'From a book', exact: true }).click();
+    verify('Switching creation modes retains the pasted book and makes no idea request',
+      (await excerpt.inputValue()).startsWith('When the old bell rang')
+      && proof.apiReads.filter(read => read.includes('/api/content-suggestions?workflow=creation')).length === beforeIdeasReads);
+    await bookForm.getByRole('button', { name: 'From an idea', exact: true }).click();
+    await idea.fill('An original Krishna flower song for children');
+    await bookForm.getByLabel('Song language').selectOption('Hindi');
+    verify('Hindi songs keep lyrics optional and engine instructions collapsed',
+      await bookForm.getByLabel('Lyrics, one line at a time').getAttribute('required') === null
+      && await bookForm.getByText('Song options & engine details', { exact: true }).locator('..').getAttribute('open') === null);
     await capture('studio-create-song');
     await workflows.getByRole('link', { name: 'Clip a Video', exact: true }).click();
     verify('Switching creation workspaces retains the selected clip style', await highlights.isChecked());

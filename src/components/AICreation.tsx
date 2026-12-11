@@ -1,13 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ShieldCheck, WandSparkles } from "lucide-react";
+import { ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import RecommendedIdeas from "@/components/RecommendedIdeas";
-import NewsIdeas from "@/components/NewsIdeas";
 import StudioActivity from "./StudioActivity";
-import type { NewsIdea } from "@/lib/newsResearch";
-import { applyRecommendationToForm, resolveCreationRecommendation, type CreationKind, type CreationRecommendation } from "@/lib/creationRecommendations";
+import type { CreationKind } from "@/lib/creationRecommendations";
 import { BOOK_EXCERPT_MAX_CHARS } from "@/lib/bookLimits";
 import { creationIntent } from "@/lib/creationIntent";
 import { krishnaStoryPreset } from "@/lib/krishnaStory";
@@ -22,10 +19,14 @@ function defaultFormat(kind: Kind): PublishingFormat {
   return kind === "Children's song" ? "youtube-full" : "youtube-short";
 }
 
-export default function AICreation({ onClose, onStarted, initialKind = "General video", initialTopic, initialSuggestionsOpen = false, creationActivityAt, active = true }: { onClose: () => void; onStarted: (message?: string) => void; initialKind?: Kind; initialTopic?: string; initialSuggestionsOpen?: boolean; creationActivityAt?: number; active?: boolean }) {
+export default function AICreation({ onClose, onStarted, initialKind = "General video", initialTopic }: {
+  onClose: () => void;
+  onStarted: (message?: string, bookDraftId?: string) => void;
+  initialKind?: Kind;
+  initialTopic?: string;
+}) {
   const [kind, setKind] = useState<Kind>(initialKind);
   const [topic, setTopic] = useState<string>(initialTopic || "");
-  const [autoIdea, setAutoIdea] = useState(false);
   const [publishingFormat, setPublishingFormat] = useState<PublishingFormat>(defaultFormat(initialKind));
   const [duration, setDuration] = useState<number>(publishingProfile(defaultFormat(initialKind)).defaultDuration);
   const [batchCount, setBatchCount] = useState<1 | 10>(1);
@@ -42,13 +43,8 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
   const [visualBrief, setVisualBrief] = useState("");
   const [activeWriting, setActiveWriting] = useState({ narration: true, visualBrief: true, lyrics: true });
   const [uploadingSong, setUploadingSong] = useState(false);
-  const [recommendationNotice, setRecommendationNotice] = useState("");
-  const [selectedRecommendationId, setSelectedRecommendationId] = useState<string | null>(null);
-  const selectedCreateButton = useRef<HTMLButtonElement>(null);
-  const [suggestionsOpen, setSuggestionsOpen] = useState(initialSuggestionsOpen);
-  const [ideaOpen, setIdeaOpen] = useState(!initialTopic?.trim() && !initialSuggestionsOpen);
-  const [selectedNews, setSelectedNews] = useState<NewsIdea | null>(null);
-  const [fromBook, setFromBook] = useState(false);
+  const [ideaOpen, setIdeaOpen] = useState(!initialTopic?.trim());
+  const [fromBook, setFromBook] = useState(!initialTopic?.trim());
   const [bookTitle, setBookTitle] = useState("");
   const [bookExcerpt, setBookExcerpt] = useState("");
   const [readingBook, setReadingBook] = useState(false);
@@ -61,14 +57,10 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
   const activeLyrics = activeWriting.lyrics ? lyrics : "";
   const savedWriting = !!(narration.trim() && !activeWriting.narration || visualBrief.trim() && !activeWriting.visualBrief || lyrics.trim() && !activeWriting.lyrics);
   const explicitStarter = krishnaStoryPreset(topic);
-  const selectedRecommendation = selectedRecommendationId ? resolveCreationRecommendation(selectedRecommendationId) : null;
   const bookExcerptTooLong = bookExcerpt.trim().length > BOOK_EXCERPT_MAX_CHARS;
   const bookExcerptLimit = BOOK_EXCERPT_MAX_CHARS.toLocaleString("en-US");
   const excerptSizeError = `Choose a complete passage of up to ${bookExcerptLimit} characters, with its opening and ending.`;
   const createDisabled = busy || (fromBook ? readingBook || bookExcerptTooLong : uploadingSong || (kind === "Children's song" && (songMode === "recording" ? !songAudio || !activeLyrics.trim() : songMode === "hosted-ace" ? !hostedSongConsent : !singing?.available)));
-  useEffect(() => {
-    if (selectedRecommendationId) selectedCreateButton.current?.focus();
-  }, [selectedRecommendationId]);
   useEffect(() => {
     if (kind !== "Children's song") return;
     const controller = new AbortController();
@@ -77,68 +69,30 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
   }, [kind]);
 
   function changeTopic(value: string) {
-    setSelectedRecommendationId(null);
     if (value.trim() !== topic.trim()) setActiveWriting({ narration: false, visualBrief: false, lyrics: false });
-    setSelectedNews(null);
     setTopic(value);
     const nextKind = creationIntent(value);
     if (nextKind !== kind) {
       setKind(nextKind);
       setBatchCount(1);
-      setAutoIdea(false);
       if (nextKind === "Children's song" || publishingFormat === "youtube-full") {
         const format = defaultFormat(nextKind);
         setPublishingFormat(format);
         setDuration(publishingProfile(format).defaultDuration);
       }
     }
-    setRecommendationNotice("");
-  }
-
-  function chooseRecommendation(idea: CreationRecommendation) {
-    const resolved = resolveCreationRecommendation(idea.id);
-    if (!resolved || idea.title !== resolved.title || idea.kind !== resolved.kind) return;
-    setSelectedNews(null);
-    const next = applyRecommendationToForm({ kind, topic, autoIdea, publishingFormat, duration, batchCount, narration: idea.title.trim() === topic.trim() ? activeNarration : "", visualBrief, lyrics, songMode, songAudio }, idea);
-    if (next.topic.trim() !== topic.trim()) setActiveWriting({ narration: false, visualBrief: false, lyrics: false });
-    setKind(next.kind);
-    setTopic(next.topic);
-    setSelectedRecommendationId(idea.id);
-    setAutoIdea(next.autoIdea);
-    setPublishingFormat(next.publishingFormat);
-    setDuration(next.duration);
-    setBatchCount(next.batchCount);
-    setSuggestionsOpen(false);
-    setIdeaOpen(false);
-    // Choosing inspiration must not discard owner writing or switch a saved
-    // recording to a generator. These fields remain under the owner's control.
-    setRecommendationNotice("");
-  }
-
-  function chooseNews(idea: NewsIdea) {
-    setSelectedRecommendationId(null);
-    if (idea.title.trim() !== topic.trim()) setActiveWriting({ narration: false, visualBrief: false, lyrics: false });
-    setSelectedNews(idea); setTopic(idea.title); setKind("General video");
-    setAutoIdea(false); setBatchCount(1); setPublishingFormat("youtube-short"); setDuration(60);
-    setSuggestionsOpen(false);
-    setIdeaOpen(false);
-    setRecommendationNotice("News report selected. Phoenix will read the report and attribute its claims; footage is illustrative. Review the final video and verify developments before posting.");
   }
 
   async function create(event: React.FormEvent) {
     event.preventDefault();
     if (submitInFlight.current || (fromBook && (readingBook || bookExcerptTooLong))) return;
-    if (fromBook && (bookTitle.trim().length < 3 || !bookExcerpt.trim())) {
-      setError("Add the book title and paste at least 25 words from one passage.");
+    if (fromBook && !bookExcerpt.trim()) {
+      setError("Paste or upload at least 25 words from the book.");
       return;
     }
-    if (!fromBook && !(children && autoIdea) && topic.trim().length < 3) {
-      setError("Describe your video or choose an idea/report first (at least 3 characters).");
+    if (!fromBook && topic.trim().length < 3) {
+      setError("Describe your video in at least 3 characters.");
       setIdeaOpen(true);
-      return;
-    }
-    if (!fromBook && selectedRecommendationId && (!selectedRecommendation || selectedRecommendation.title !== topic || selectedRecommendation.kind !== kind)) {
-      setError("The selected idea changed. Choose it again or edit your idea before creating the video.");
       return;
     }
     submitInFlight.current = true;
@@ -152,18 +106,15 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
           : kind === "Business video"
             ? "business"
             : "general";
-      const payload = fromBook ? { topic: bookTitle.trim(), bookExcerpt: bookExcerpt.trim() } : {
-          recommendationId: selectedRecommendationId || undefined,
-          newsId: selectedNews?.id,
+      const payload = fromBook ? { topic: bookTitle.trim() || "Book excerpt", bookExcerpt: bookExcerpt.trim() } : {
           planOnly: false,
           songMode,
           hostedSongConsent: songMode === "hosted-ace" && hostedSongConsent,
           songStyle,
           songAudioId: kind === "Children's song" && songMode === "recording" ? songAudio?.id : undefined,
-          script: selectedNews ? undefined : kind === "Children's song" ? activeLyrics : (batchCount === 1 && activeNarration.trim()) ? activeNarration : undefined,
-          visualTerms: !selectedNews && !children && activeVisualBrief.trim() ? activeVisualBrief.split("\n").map(term => term.trim()).filter(Boolean) : undefined,
+          script: kind === "Children's song" ? activeLyrics : (batchCount === 1 && activeNarration.trim()) ? activeNarration : undefined,
+          visualTerms: !children && activeVisualBrief.trim() ? activeVisualBrief.split("\n").map(term => term.trim()).filter(Boolean) : undefined,
           topic,
-          autoIdea: children && autoIdea,
           duration,
           autoDuration: true,
           publishingFormat,
@@ -194,10 +145,12 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
         return;
       }
       requestId.current = crypto.randomUUID();
-      onStarted(data?.count === 10
-        ? "10 videos queued. Follow progress in Jobs."
-        : "Video queued. Follow progress in Jobs.");
-      onClose();
+      if (fromBook) {
+        onStarted("Book video queued. The finished video will open for review.", data.draftIds[0]);
+      } else {
+        onStarted(data?.count === 10 ? "10 videos queued. Follow progress in Jobs." : "Video queued. Follow progress in Jobs.");
+        onClose();
+      }
     } catch (cause) {
       setError(cause instanceof Error && cause.name === "TimeoutError"
         ? "Creation took too long to confirm. Check Jobs before trying again; Phoenix keeps the same request ID to avoid duplicate submissions."
@@ -253,17 +206,21 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
 
       <form noValidate onSubmit={(event) => void create(event)} className="mt-4 space-y-4">
         <div className="flex flex-wrap gap-2" role="group" aria-label="What to start from">
-          <Button type="button" size="sm" variant={fromBook ? "outline" : "default"} aria-pressed={!fromBook} disabled={busy} onClick={() => { setFromBook(false); setError(""); }}>From an idea</Button>
           <Button type="button" size="sm" variant={fromBook ? "default" : "outline"} aria-pressed={fromBook} disabled={busy} onClick={() => { setFromBook(true); setError(""); }}>From a book</Button>
+          <Button type="button" size="sm" variant={fromBook ? "outline" : "default"} aria-pressed={!fromBook} disabled={busy} onClick={() => { setFromBook(false); setError(""); }}>From an idea</Button>
         </div>
         {fromBook ? <div className="space-y-3">
-          <label className="block text-sm font-semibold">Book or story title<input className="mt-1 w-full rounded-xl border bg-background p-2 font-normal" value={bookTitle} maxLength={120} onChange={event => setBookTitle(event.target.value)} /></label>
+          <label className="block text-sm font-semibold">Book or story title <span className="font-normal text-muted-foreground">(optional)</span><input className="mt-1 w-full rounded-xl border bg-background p-2 font-normal" value={bookTitle} maxLength={120} onChange={event => setBookTitle(event.target.value)} /></label>
           <label className="block text-sm font-semibold">Add a text file <span className="font-normal text-muted-foreground">(.txt or .md)</span><input className="mt-1 block w-full text-sm font-normal" type="file" accept=".txt,.md,text/plain,text/markdown" disabled={readingBook || busy} onChange={event => { void readExcerpt(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} /></label>
           <label className="block text-sm font-semibold">Or paste an excerpt
             <textarea className="mt-1 w-full rounded-xl border bg-background p-2 font-normal" rows={6} value={bookExcerpt} disabled={readingBook} aria-invalid={bookExcerptTooLong || undefined} onChange={event => { setBookExcerpt(event.target.value); setError(""); }} />
           </label>
           {bookExcerptTooLong ? <p role="status" className="text-sm font-medium">{excerptSizeError}</p> : null}
-          <p className="text-xs text-muted-foreground">Use one passage, up to {bookExcerptLimit} characters. Include the opening and ending you want Phoenix to illustrate. The video length follows its narration. Your configured writing providers receive the title and excerpt. Your Cloudflare Workers AI Free account receives scene descriptions and generated reference art.</p>
+          <p className="text-xs text-muted-foreground">Use a complete passage up to {bookExcerptLimit} characters. Phoenix makes a vertical illustrated video with timed narration and subtitles.</p>
+          <details className="text-xs text-muted-foreground">
+            <summary className="cursor-pointer">How your excerpt is used</summary>
+            <p className="mt-2">Your configured writing providers receive the title and excerpt. Your Cloudflare Workers AI Free account receives scene descriptions and generated reference art.</p>
+          </details>
         </div> : <>
         {kind === "Children's song" ? <section className="space-y-3 border-b border-border pb-4">
           <h4 className="font-semibold">Real singing + music</h4>
@@ -286,71 +243,24 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
           <p className="text-xs text-[#647451]">Listen to the complete finished video before posting. Caption timing is an estimate; adjust it in Edit video if needed. Use only audio and lyrics you have permission to publish.</p>
         </section> : null}
 
-        {children && kind !== "Children's song" ? (
-          <label className="flex cursor-pointer items-start gap-3 py-2 text-sm">
-            <input
-              type="checkbox"
-              checked={autoIdea}
-              onChange={(event) => { setAutoIdea(event.target.checked); if (event.target.checked) { setSelectedRecommendationId(null); setActiveWriting({ narration: false, visualBrief: false, lyrics: false }); } }}
-              className="mt-1"
-            />
-            <span>
-              <strong className="flex items-center gap-1"><WandSparkles className="h-4 w-4" />Choose a story idea for me</strong>
-              <span className="mt-1 block text-xs text-[#687657]">Phoenix picks a new premise for its existing 2D style.</span>
-            </span>
-          </label>
-        ) : null}
+        {savedWriting ? <p role="status" className="text-xs text-muted-foreground">Previous custom writing is saved. Edit a field to use it for this idea.</p> : null}
+        <details className="border-t border-border pt-4" open={ideaOpen} onToggle={event => setIdeaOpen(event.currentTarget.open)}>
+          <summary className="cursor-pointer text-sm font-semibold">{topic.trim() ? "Edit your idea" : "Describe your video"}{topic.trim() ? <span className="mt-1 block line-clamp-2 text-xs font-normal text-[#59634d]">{topic}</span> : null}</summary>
+          <label className="mt-2 block text-sm font-semibold">Your idea
+          <textarea
+            value={topic}
+            onChange={(event) => changeTopic(event.target.value)}
+            onInvalid={() => setIdeaOpen(true)}
+            rows={3}
+            placeholder="What should the viewer see or learn?"
+            className="mt-1 w-full rounded-xl border p-2 font-normal"
+            maxLength={500}
+            required
+          />
+        </label>
+        </details>
 
-        {!children || !autoIdea ? (
-          <>
-            <details open={suggestionsOpen} onToggle={event => setSuggestionsOpen(event.currentTarget.open)} className="py-1">
-              <summary className="cursor-pointer text-sm font-semibold">Explore suggestions</summary>
-              {suggestionsOpen ? <>
-                <RecommendedIdeas kind={kind} active={active} creationActivityAt={creationActivityAt} onChoose={chooseRecommendation} />
-                <details className="mt-3 text-sm">
-                  <summary className="cursor-pointer font-semibold">News reports</summary>
-                  <NewsIdeas onChoose={chooseNews} />
-                </details>
-              </> : null}
-            </details>
-            {selectedRecommendation ? <section aria-label="Selected idea" className="border-l-2 border-primary py-2 pl-4">
-              <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
-                <div>
-                  <h4 className="text-sm font-semibold">Selected idea</h4>
-                  <p className="mt-1 font-semibold">{selectedRecommendation.title}</p>
-                  <p className="mt-2 text-sm leading-5 text-[#59634d]">{selectedRecommendation.premise}</p>
-                </div>
-                <Button ref={selectedCreateButton} type="submit" disabled={createDisabled} className="bg-[#26331f] px-5 text-white">
-                  {busy ? "Preparing…" : batchCount === 10 ? "Create 10 story videos" : "Create video"}
-                </Button>
-              </div>
-            </section> : null}
-            {recommendationNotice ? <p role="status" className="text-xs text-[#657153]">{recommendationNotice}</p> : null}
-            {savedWriting ? <p role="status" className="text-xs text-[#657153]">Previous custom writing is saved but not used for this idea; edit a field to reuse that writing.</p> : null}
-            {selectedNews ? <p className="text-xs"><a href={selectedNews.url} target="_blank" rel="noreferrer" className="underline">Source: BBC News · {new Date(selectedNews.publishedAt).toLocaleDateString()}</a> · Single-source report, not independently verified.</p> : null}
-            <details className="border-t border-border pt-4" open={ideaOpen} onToggle={event => setIdeaOpen(event.currentTarget.open)}>
-              <summary className="cursor-pointer text-sm font-semibold">{topic.trim() ? "Edit your idea" : "Describe your video"}{topic.trim() && !selectedRecommendation ? <span className="mt-1 block line-clamp-2 text-xs font-normal text-[#59634d]">{topic}</span> : null}</summary>
-              <label className="mt-2 block text-sm font-semibold">Your idea
-              <textarea
-                value={topic}
-                onChange={(event) => changeTopic(event.target.value)}
-                onInvalid={() => setIdeaOpen(true)}
-                rows={3}
-                placeholder="What should the viewer see or learn?"
-                className="mt-1 w-full rounded-xl border p-2 font-normal"
-                maxLength={500}
-                required
-              />
-            </label>
-            </details>
-          </>
-        ) : (
-          <p className="rounded-xl border border-dashed border-[#bfcaa6] p-3 text-sm text-[#687657]">
-            You do not need to type a prompt. Phoenix will create a new concept by itself.
-          </p>
-        )}
-
-        {selectedNews ? <p className="text-xs text-[#657153]">Report mode uses source-based narration and illustrative footage. Your custom narration and visual brief are kept for other ideas, but are not used for this report. Edit the idea above to leave report mode.</p> : !children ? <details className="space-y-3 border-t border-border pt-4">
+        {!children ? <details className="space-y-3 border-t border-border pt-4">
           <summary className="cursor-pointer font-semibold">Narration & visual brief (optional)</summary>
           <label className="block text-sm font-semibold">Your narration (optional)<textarea rows={5} maxLength={20000} value={narration} onChange={event => {setNarration(event.target.value);setActiveWriting(current=>({...current,narration:true}));}} placeholder="Leave blank for your selected writer, or write the exact narration you want." className="mt-1 w-full rounded-lg border bg-white p-2 font-normal" /></label>
           <p className="text-xs text-[#647451]">Phoenix estimates the length from your complete narration. Your words are kept, not rewritten or stretched to fill time.</p>
@@ -394,10 +304,10 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
         </>}
 
         {error ? <p role="alert" className="rounded-xl bg-[#fff1e8] p-3 text-sm text-[#a74c2c]">{error}</p> : null}
-        {busy ? <StudioActivity label={!fromBook && selectedNews ? "Preparing report" : "Preparing video"} /> : null}
-        {fromBook || !selectedRecommendation ? <Button type="submit" disabled={createDisabled} className="bg-[#26331f] px-5 text-white">
+        {busy ? <StudioActivity label="Preparing video" /> : null}
+        <Button type="submit" disabled={createDisabled} className="bg-[#26331f] px-5 text-white">
           {busy ? "Preparing…" : fromBook ? "Create book video" : batchCount === 10 ? "Create 10 story videos" : "Create video"}
-        </Button> : null}
+        </Button>
       </form>
     </section>
   );

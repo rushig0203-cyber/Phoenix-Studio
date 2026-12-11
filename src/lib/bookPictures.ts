@@ -91,9 +91,11 @@ export async function prepareBookPictures({directory, scenes, cues, duration, wi
           // A reference can carry over the wrong pose or even duplicate a character.
           const previousPicture = attempt ? undefined : reference;
           const continuity = previousPicture ? "Reference is only for how recurring characters look and for the paint style. Use a new shot size, composition and poses for the new action. " : "";
-          const direction = attempt ? "Draw the decisive action clearly with a new composition. Incidental gestures and decoration can be left out. Paint edge to edge with no writing. " : "";
-          const observations = attempt ? " Previous visual finding, for reference only: " + JSON.stringify(rejection) : "";
-          const prompt = style + continuity + direction + scene.visualPrompt + observations;
+          const prompt = attempt
+            ? "Redraw the decisive physical action from this story beat as one clear moment: " + JSON.stringify(scene.narration) +
+              ". Prior visual finding to correct: " + JSON.stringify(rejection) + ". " + style +
+              "Use this description only for character design and setting: " + JSON.stringify(scene.visualPrompt)
+            : scene.visualPrompt + " " + style + continuity;
           const seed = randomInt(2_147_483_647);
           const generated = await generateBookIllustration(settings, { prompt, seed, reference: previousPicture });
           const normalized = await sharp(generated, {limitInputPixels: 4_000_000}).rotate().resize(width, height, { fit: "cover" }).jpeg({quality: 90}).toBuffer();

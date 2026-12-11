@@ -71,6 +71,7 @@ test('book exports use measured Windows speech without loading VoiceStudio or th
     provider.generateBookIllustration=async(_settings,{prompt,reference})=>{
       requests++;
       assert.match(prompt,/No words, titles/);
+      if (requests === 2) assert.match(prompt, /Redraw.*gardener raised a lantern.*Mock visual verdict/);
       assert.equal(Boolean(reference),requests===3 || requests===5);
       if(reference) assert.ok(reference.length<120000);
       const sharp=require("sharp");

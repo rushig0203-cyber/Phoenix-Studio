@@ -32,6 +32,8 @@ import { JOB_PAGE_SIZE, RECENT_FINISHED_JOBS, jobQueuePage, type JobFilter } fro
 import styles from "./studio.module.css";
 
 
+const BOOK_REVIEW_SESSION_KEY = "phoenix-book-review";
+
 type SourceJob = {
   id: string;
   title: string;
@@ -156,8 +158,23 @@ export default function DashboardClient() {
     return Math.max(latest, Date.parse(timestamp) || 0);
   }, 0), [sourceJobs]);
   const [aiJobs, setAiJobs] = useState<AiJob[]>([]);
-  const creationActivityAt = useMemo(() => aiJobs.reduce((latest, job) => job.status === "COMPLETED"
-    ? Math.max(latest, Date.parse(job.finishedAt || job.createdAt) || 0) : latest, 0), [aiJobs]);
+  const [bookDraftId, setBookDraftId] = useState<string | null>(null);
+  const bookDraft = drafts.find(draft => draft.id === bookDraftId);
+  const bookJob = aiJobs.find(job => job.id === bookDraft?.approvedJobId);
+  const bookNeedsAttention = bookDraft?.status === "FAILED" || bookJob?.status === "FAILED";
+  const rememberBookDraft = useCallback((id: string | null) => {
+    setBookDraftId(id);
+    try {
+      if (id) window.sessionStorage.setItem(BOOK_REVIEW_SESSION_KEY, id);
+      else window.sessionStorage.removeItem(BOOK_REVIEW_SESSION_KEY);
+    } catch { /* The accepted book still opens for review in this dashboard. */ }
+  }, []);
+  useEffect(() => {
+    try {
+      const id = window.sessionStorage.getItem(BOOK_REVIEW_SESSION_KEY);
+      if (id && /^[a-f0-9-]{36}$/i.test(id)) setBookDraftId(id);
+    } catch { /* The book remains accessible in the saved queue. */ }
+  }, []);
   const [editJobs, setEditJobs] = useState<ReviewEditJob[]>([]);
   const [removingJob, setRemovingJob] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
@@ -359,7 +376,17 @@ export default function DashboardClient() {
     updateTemplateRequest(null);
   }, [files, templateRequest, section, workspace, preview, updateTemplateRequest]);
 
-  function started(message: string, workflow: "source" | "stock" | "creation") {
+  useEffect(() => {
+    if (section !== "create" || workspace !== "video" || preview || document.hidden) return;
+    const completed = quickTemplateReview(files, bookDraft?.approvedJobId);
+    if (!completed) return;
+    setPreview(completed);
+    setNotice("“" + completed.title + "” is ready for review.");
+    rememberBookDraft(null);
+  }, [files, bookDraft, section, workspace, preview, rememberBookDraft]);
+
+  function started(message: string, workflow: "source" | "stock" | "creation", bookId?: string) {
+    if (bookId) rememberBookDraft(bookId);
     setNotice(message); setJobFilter("active"); setJobPage(1);
     if (workflow === "source") setSourceOpen(false);
     else if (workflow === "stock") setStockOpen(false);
@@ -424,7 +451,17 @@ export default function DashboardClient() {
           {sourceOpen ? <SourceProcessor active={section === "create" && workspace === "clips" && !offline} onClose={() => closeWorkspace("clips")} onStarted={() => started("Video queued. Follow its progress below.", "source")} /> : workspace === "clips" ? <Button onClick={() => setSourceOpen(true)}>Clip another video</Button> : null}
         </div>
         <div hidden={workspace !== "video"} data-creation-workspace="video" className={styles.videoArea}>
-          {aiOpen ? <AICreation key={idea?.id || "custom"} active={section === "create" && workspace === "video" && !offline} initialSuggestionsOpen initialKind={idea?.workflow === "business" ? "Business video" : idea?.workflow === "children-story" ? "Children's short story" : "General video"} initialTopic={idea?.title} creationActivityAt={creationActivityAt} onClose={() => closeWorkspace("video")} onStarted={message => started(message || "Video queued. Follow its progress below.", "creation")} /> : workspace === "video" ? <Button onClick={() => setAiOpen(true)}>Create another video</Button> : null}
+          {aiOpen ? <AICreation key={idea?.id || "custom"} initialKind={idea?.workflow === "business" ? "Business video" : idea?.workflow === "children-story" ? "Children's short story" : "General video"} initialTopic={idea?.title} onClose={() => closeWorkspace("video")} onStarted={(message, bookId) => started(message || "Video queued. Follow its progress below.", "creation", bookId)} /> : workspace === "video" ? (
+            bookDraftId && (bookDraft || loading) && bookJob?.status !== "CANCELLED" && !bookNeedsAttention
+              ? <StudioActivity label={bookJob?.stage || bookDraft?.stage || "Preparing your book video"} percent={bookJob?.progress} />
+              : <div className="space-y-3">
+                {bookNeedsAttention ? <p role="status" className="text-sm">
+                  {bookJob?.error || bookDraft?.error || "This book video needs attention."}{" "}
+                  <a className="underline" href="#jobs" onClick={() => { setJobFilter("failed"); setJobPage(1); }}>See failed job</a>
+                </p> : null}
+                <Button onClick={() => { setIdea(null); setAiOpen(true); }}>Create another video</Button>
+              </div>
+          ) : null}
         </div>
         </fieldset>
         {section === "library" ? <div className={styles.workArea}><ReviewLibrary files={files} loading={loading} onRefresh={load} /></div> : null}
