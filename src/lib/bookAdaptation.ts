@@ -61,7 +61,10 @@ async function readBookPlan<T>(schema: z.ZodType<T>, prompt: string, count: numb
 /** Keep ordered sections of the supplied passage and prefer cuts at complete sentences. */
 function sourceSections(excerpt: string) {
   const paragraph = normalize(excerpt);
-  const sentences = [...new Intl.Segmenter("en", { granularity: "sentence" }).segment(paragraph)];
+  // Keep honorifics with the character name when finding the last complete line.
+  const sentenceInput = paragraph.replace(/\b(Mrs?|Ms|Dr)\./gu, "$1\u2024");
+  const sentences = [...new Intl.Segmenter("en", { granularity: "sentence" }).segment(sentenceInput)]
+    .map(({ segment, index }) => ({ segment: paragraph.slice(index, index + segment.length), index }));
   const last = sentences.at(-1);
   const complete = last && sentences.length > 1 && !sentenceEnd.test(last.segment.trim())
     && words(paragraph.slice(0, last.index)).length >= 25 ? paragraph.slice(0, last.index).trim() : paragraph;

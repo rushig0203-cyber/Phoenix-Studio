@@ -71,10 +71,10 @@ test('book exports use measured Windows speech without loading VoiceStudio or th
     provider.generateBookIllustration=async(_settings,{prompt,reference})=>{
       requests++;
       assert.match(prompt,/No words, titles/);
-      assert.equal(Boolean(reference),requests>2);
+      assert.equal(Boolean(reference),requests===3 || requests===5);
       if(reference) assert.ok(reference.length<120000);
       const sharp=require("sharp");
-      return sharp({create:{width:576,height:1024,channels:3,background:{r:40*requests,g:30,b:200}}}).png().toBuffer();
+      return sharp({create:{width:576,height:1024,channels:3,background:{r:[20,70,72,130,190][requests-1],g:30,b:200}}}).png().toBuffer();
     };
     checker.checkBookIllustration=async(_settings,jpeg,narration,description)=>{
       verdicts++; assert.equal(jpeg[0],255);assert.ok(narration&&description);
@@ -92,7 +92,7 @@ test('book exports use measured Windows speech without loading VoiceStudio or th
     },async()=>{});
     const bookDir=path.dirname(result.file);
     assert.equal(result.visualMode,'book-illustrations');
-    assert.equal(requests,4,'One rejected shot is remade once');
+    assert.equal(requests,5,'The rejected shot and a near duplicate are each remade once');
     assert.equal(verdicts,4);
     const bookTiming=JSON.parse(fs.readFileSync(path.join(bookDir,'audio-timing.json'),'utf8'));
     assert.equal(bookTiming.captionTiming,'speech-engine-word-onsets');
@@ -117,7 +117,7 @@ test('book exports use measured Windows speech without loading VoiceStudio or th
     const {prepareBookPictures}=require('../src/lib/bookPictures');
     await prepareBookPictures({directory:bookDir,scenes:bookScenes,cues:measuredScenes,duration:bookTiming.sourceSeconds,width:720,height:1280,fps:24,onStage:async()=>{},encodeShot:async(...args)=>reused.push(args)});
     assert.equal(reused.length,3);
-    assert.equal(requests,4,'Valid saved illustrations should resume without a new generation');
+    assert.equal(requests,5,'Valid saved illustrations should resume without a new generation');
     assert.equal(verdicts,4,'Valid saved illustrations should resume without another verification');
     assert.ok(!fs.existsSync(path.join(bookDir,'music.wav')));
     assert.ok(fs.statSync(path.join(bookDir,'clean.mp4')).size>0);

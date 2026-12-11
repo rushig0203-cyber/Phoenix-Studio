@@ -62,7 +62,10 @@ export async function prepareBookPictures({directory, scenes, cues, duration, wi
   sharp.cache({ memory: 16, files: 0, items: 8 });
   let reference: Buffer | undefined;
   let settings: ReturnType<typeof requireBookIllustrationSettings> | undefined;
-  const seen = new Set<string>();
+  const seen: Buffer[] = [];
+  const signature = (image: Buffer) => sharp(image).resize(16, 28, {fit: "fill"}).removeAlpha().raw().toBuffer();
+  const resemblesEarlierShot = (frame: Buffer) => seen.some(earlier =>
+    frame.reduce((sum, value, index) => sum + Math.abs(value - earlier[index]), 0) / frame.length < 14);
   const timeline: string[] = [];
   try {
     for (const [index, scene] of scenes.entries()) {
@@ -70,31 +73,32 @@ export async function prepareBookPictures({directory, scenes, cues, duration, wi
       const image = filename + ".jpg";
       const picturePath = path.join(directory, image);
       const markerPath = path.join(directory, filename + ".json");
-      const key = hash(JSON.stringify(["book-picture-v3", scene.narration, scene.visualPrompt, reference ? hash(reference) : null, width, height]));
+      const key = hash(JSON.stringify(["book-picture-v4", scene.narration, scene.visualPrompt, reference ? hash(reference) : null, width, height]));
       const readMarker = await fs.readFile(markerPath, "utf8").then(value => {
         try { return JSON.parse(value) as { key?: string; sha?: string }; } catch { return null; }
       }).catch(error => { if (noFile(error)) return null; throw error; });
       let picture: Buffer | undefined;
       if (readMarker?.key === key) {
         const saved = await fs.readFile(picturePath).catch(error => { if (!noFile(error)) throw error; });
-        if (saved && saved.length < 2_000_000 && hash(saved) === readMarker.sha && !seen.has(readMarker.sha!)) picture = saved;
+        if (saved && saved.length < 2_000_000 && hash(saved) === readMarker.sha && !resemblesEarlierShot(await signature(saved))) picture = saved;
       }
       if (!picture) {
         settings ??= requireBookIllustrationSettings();
         await onStage("Illustrating scene " + (index + 1) + " of " + scenes.length + " · " + scene.title);
-        const style = "One full-bleed cinematic portrait frame from an original hand-painted 2D animated film. Textured gouache and clear silhouettes. Show the action in progress, exactly one of each character, with faces and props inside the central 75%. Extend the painted setting itself to every edge, especially the bottom. No words, titles, captions, typography, fake lettering, signature, border, footer, page layout, or watermark. ";
+        const style = "One full-bleed cinematic portrait frame from an original hand-painted 2D animated film. Textured gouache and clear silhouettes. Show one distinct physical moment with faces and props inside the central 75%. Draw exactly one of each character. Animal characters keep the anatomy, face shape, and visible markings of their species even when wearing clothes. Extend the painted setting itself to every edge, especially the bottom. No words, titles, captions, typography, fake lettering, signature, border, footer, page layout, or watermark. ";
         let rejection = "The central subject or action was missing.";
         for (let attempt = 0; attempt < 2; attempt++) {
           // A reference can carry over the wrong pose or even duplicate a character.
           const previousPicture = attempt ? undefined : reference;
-          const continuity = previousPicture ? "Reference is only for how recurring characters look and for the paint style. Replace the layout and character poses completely. " : "";
-          const direction = attempt ? "Re-stage with the main subject and the decisive action large and unmistakable, visible together before the background. Paint the same scene edge to edge with no writing. " : "";
-          const prompt = style + continuity + direction + scene.visualPrompt;
+          const continuity = previousPicture ? "Reference is only for how recurring characters look and for the paint style. Use a new shot size, composition and poses for the new action. " : "";
+          const direction = attempt ? "Draw the decisive action clearly with a new composition. Incidental gestures and decoration can be left out. Paint edge to edge with no writing. " : "";
+          const observations = attempt ? " Previous visual finding, for reference only: " + JSON.stringify(rejection) : "";
+          const prompt = style + continuity + direction + scene.visualPrompt + observations;
           const seed = randomInt(2_147_483_647);
           const generated = await generateBookIllustration(settings, { prompt, seed, reference: previousPicture });
           const normalized = await sharp(generated, {limitInputPixels: 4_000_000}).rotate().resize(width, height, { fit: "cover" }).jpeg({quality: 90}).toBuffer();
           const digest = hash(normalized);
-          if (seen.has(digest)) { rejection = "The picture repeated an earlier scene."; continue; }
+          if (resemblesEarlierShot(await signature(normalized))) { rejection = "The illustration repeated the composition and pose of an earlier scene."; continue; }
           if (await hasPaperFooter(sharp, normalized)) { rejection = "The image added a printed page footer."; continue; }
           const sample = await sharp(normalized).resize(560, 560, {fit: "inside", withoutEnlargement: true}).jpeg({quality: 79}).toBuffer();
           const verdict = await checkBookIllustration(settings, sample, scene.narration, scene.visualPrompt!);
@@ -108,7 +112,7 @@ export async function prepareBookPictures({directory, scenes, cues, duration, wi
         }
         if (!picture) throw new BookIllustrationQualityError("Scene " + (index+1) + " (" + scene.title + ") needs attention. " + rejection + " The narration and accepted pictures are saved.");
       }
-      seen.add(hash(picture));
+      seen.push(await signature(picture));
       reference = await sharp(picture).resize(448,448,{fit:"inside"}).jpeg({quality:77}).toBuffer();
     }
     await onStage("Adding camera motion to the checked book illustrations");
