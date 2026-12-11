@@ -407,7 +407,7 @@ test('a long book excerpt needs full coverage and repairs a compressed plan just
     ['The boat hit a post as the tide rose', 'The boat hit a post as the tide rose. The mast shook and Ben saw the torn red sail on the deck.'],
     ['Mara cast a thin line from the bank', 'Mara cast a thin line from the bank. Ben caught the end and tied it to a post on the side of the boat.'],
     ['Ben set both oars in the row boat', 'Ben set both oars in the row boat. He held the boat still and Mara led the lost crew back to the quay.'],
-    ['At dawn the crew came home safe', 'At dawn the crew came home safe. Mara shut the gate on her way back and Ben rang the red bell one last time.'],
+    ['At dawn Mrs. Vale brought the crew home safe', 'At dawn Mrs. Vale brought the crew home safe. Mara shut the gate on her way back and Ben rang the red bell one last time.'],
   ];
   const background = 'The rain fell hard and wet the stone path. The sea grew gray as the wind rose. The wet sand felt cold under their feet, and the sky was thick with dark cloud. No one spoke. Waves broke.';
   const excerpt = actions.map(([event], index) => {
@@ -446,7 +446,7 @@ test('a long book excerpt needs full coverage and repairs a compressed plan just
     assert.equal(scenes.length, 8);
     assert.ok(scenes.map(scene => scene.narration).join(' ').split(/\s+/).length >= 145);
     assert.match(scenes[0].narration, /^The red bell rang/);
-    assert.match(scenes.at(-1).narration, /^At dawn the crew came home safe/);
+    assert.equal(scenes.at(-1).narration, 'At dawn Mrs. Vale brought the crew home safe.');
     assert.ok(scenes.every(scene => !Object.hasOwn(scene, 'sectionNumber')), 'Source excerpts stay out of the render plan');
     const narration = scenes.map(scene => scene.narration).join(' ');
     assert.ok(narration.split(/\s+/).length > 168, 'Cover a narration that exceeds the old fixed 60-second estimate');

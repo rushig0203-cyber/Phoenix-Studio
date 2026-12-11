@@ -62,7 +62,7 @@ async function readBookPlan<T>(schema: z.ZodType<T>, prompt: string, count: numb
 function sourceSections(excerpt: string) {
   const paragraph = normalize(excerpt);
   // Keep honorifics with the character name when finding the last complete line.
-  const sentenceInput = paragraph.replace(/\b(Mrs?|Ms|Dr)\./gu, "$1\u2024");
+  const sentenceInput = paragraph.replace(/\b(Mrs?|Ms|Dr)\./gu, "$1_");
   const sentences = [...new Intl.Segmenter("en", { granularity: "sentence" }).segment(sentenceInput)]
     .map(({ segment, index }) => ({ segment: paragraph.slice(index, index + segment.length), index }));
   const last = sentences.at(-1);
