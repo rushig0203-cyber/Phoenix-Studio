@@ -7,7 +7,7 @@ import { withFileLock } from "./fileLock";
 import { HeavyWorkWaitError, heavyWorkStatus, tryWithLocalRenderSlot } from "./renderResources";
 import { createGenerationJobs, type GenerationInput } from "./generation";
 import { createContent, type KidsRenderInput } from "./kidsRenderer";
-import { hasBookSceneIllustrations, writeBookAdaptation } from "./bookAdaptation";
+import { BOOK_PLAN_VERSION, hasBookSceneIllustrations, writeBookAdaptation } from "./bookAdaptation";
 import { krishnaStoryPreset } from "./krishnaStory";
 import { originalSongStyle } from "./songWriting";
 import { getCreativeGuidance } from "./qualityManager";
@@ -116,6 +116,13 @@ export function validateDraftScenes(draft: CreationDraft, scenes: DraftScene[], 
         const estimated = draft.input.duration * scene.narration.trim().split(/\s+/).length / words;
         if (scene.footage!.duration < estimated * 1.2 + 1) throw new Error(`Section ${index + 1} needs footage at least ${Math.ceil(estimated * 1.2 + 1)} seconds long, including a speech-timing margin. Choose a longer clip or shorten that section.`);
       }
+    }
+  } else if (draft.input.bookExcerpt) {
+    const { bookPlanVersion, bookScenes } = draft.input;
+    // Book timing is measured from the recording instead of the old nominal duration.
+    if (bookPlanVersion !== BOOK_PLAN_VERSION || !hasBookSceneIllustrations(bookScenes)
+      || scenes.length !== bookScenes.length || scenes.some((scene, index) => scene.narration.trim() !== bookScenes[index].narration)) {
+      throw new Error("The saved book narration no longer matches its checked illustrations. Retry the saved excerpt.");
     }
   } else if (draft.input.creationType !== "children-song") {
     const preset = krishnaStoryPreset(draft.input.topic, draft.input.language);
@@ -294,14 +301,15 @@ export async function processNextCreationDraft() {
       let script = "";
       const preset = !draft.input.bookExcerpt && draft.input.creationType === "children-story" ? krishnaStoryPreset(draft.input.topic, draft.input.language) : null;
       const studioStory = preset?.script === draft.input.script?.trim() ? preset : null;
-      const savedBookScenes = draft.input.bookExcerpt && hasBookSceneIllustrations(draft.input.bookScenes) ? draft.input.bookScenes : undefined;
+      const savedBookScenes = draft.input.bookExcerpt && draft.input.bookPlanVersion === BOOK_PLAN_VERSION && hasBookSceneIllustrations(draft.input.bookScenes)
+        ? draft.input.bookScenes : undefined;
       // This phase is bounded text and catalogue metadata only: it must never
       // download/decode media, submit singing, or invoke the video renderer.
       const preparePlan = async () => {
         if (draft.input.bookExcerpt) {
           const bookScenes = savedBookScenes ?? await writeBookAdaptation(draft.input.topic, draft.input.bookExcerpt);
           script = bookScenes.map(scene => scene.narration).join(" ");
-          draft.input = { ...draft.input, bookScenes, script, scriptOrigin: "local-model" };
+          draft.input = { ...draft.input, bookScenes, bookPlanVersion: BOOK_PLAN_VERSION, script, scriptOrigin: "local-model" };
           draft.scenes = bookScenes.map(scene => ({ narration: scene.narration, query: "" }));
         } else if (isStockDraft(draft)) {
           const prepared = await prepareStockCreation(draft.input, draft.scenes, async (input, scenes, stage) => {

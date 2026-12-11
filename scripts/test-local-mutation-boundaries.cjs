@@ -35,7 +35,7 @@ function harness() {
     '@/lib/songAudio': {}, '@/lib/stockBrief': stockBrief, '@/lib/localSinging': {},
     '@/lib/writingSettings': {}, '@/lib/newsResearch': {}, '@/lib/newsVisualPolicy': newsVisualPolicy,
     '@/lib/bookIllustrationProvider': { requireBookIllustrationSettings: () => assert.fail('Non-book request checked illustration credentials') },
-    '@/lib/bookAdaptation': load('src/lib/bookAdaptation.ts', { zod: require('zod'), './writingModel': {} }),
+    '@/lib/bookAdaptation': load('src/lib/bookAdaptation.ts', { zod: require('zod'), './writingModel': {}, './bookLimits': load('src/lib/bookLimits.ts') }),
     '@/lib/creationRecommendations': recommendations,
     '@/lib/jobHistory': { JobHistoryConflictError: class extends Error {} },
     '@/lib/generation': {

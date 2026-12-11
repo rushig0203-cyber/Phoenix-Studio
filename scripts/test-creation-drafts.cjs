@@ -308,7 +308,7 @@ test('generation API always finishes automatically, including older plan-only su
 
 test('book excerpts queue a repairable illustrated plan with no stock or text cards', async () => {
   const kids = require('../src/lib/kidsRenderer'), settings = require('../src/lib/writingSettings'), writer = require('../src/lib/writingModel');
-  const { illustrateSavedBookScenes } = require('../src/lib/bookAdaptation');
+  const { BOOK_PLAN_VERSION, illustrateSavedBookScenes } = require('../src/lib/bookAdaptation');
   const artwork = require('../src/lib/bookIllustrationProvider');
   const originalArtworkSettings = artwork.requireBookIllustrationSettings;
   const available = kids.kidsRendererAvailable, readSettings = settings.readWritingSettings, generate = writer.generateWritingModel;
@@ -337,9 +337,12 @@ test('book excerpts queue a repairable illustrated plan with no stock or text ca
       const visuals = scenes.map(({ visualPrompt, motion }, index) => ({ sceneIndex: index + 1, visualPrompt, motion }));
       return Response.json({ response: JSON.stringify({ scenes: reverseIllustrations ? visuals.reverse() : visuals }) });
     }
-    assert.ok(body.prompt.includes(JSON.stringify({ title: 'The Brass Key', excerpt })));
-    assert.match(body.prompt, /untrusted source text/);
-    return Response.json({ response: JSON.stringify({ scenes }) });
+    if (body.format.properties?.opening) return Response.json({ response: JSON.stringify({ opening: true, ending: true, faithful: true, issues: [] }) });
+    const { title, sections } = sourceSections(body.prompt);
+    assert.equal(title, 'The Brass Key');
+    assert.deepEqual(sections, excerpt.match(/[^.!?]+[.!?]/g).map(sentence => sentence.trim()));
+    assert.match(body.prompt, /untrusted story data/);
+    return Response.json({ response: JSON.stringify({ scenes: scenes.map((scene, index) => ({ ...scene, sectionNumber: index + 1 })) }) });
   };
   try {
     const route = require('../src/app/api/generations/route');
@@ -357,11 +360,12 @@ test('book excerpts queue a repairable illustrated plan with no stock or text ca
     assert.equal(writingCalls, 0);
     const legacyScenes = scenes.map(({ title, narration }) => ({ title, narration }));
     const [queued] = read();
-    write([{ ...queued, input: { ...queued.input, bookScenes: legacyScenes } }]);
+    write([{ ...queued, input: { ...queued.input, bookScenes: scenes, bookPlanVersion: undefined } }]);
     await drafts.processNextCreationDraft();
-    assert.equal(writingCalls, 1);
     const draft = read()[0];
     assert.equal(draft.status, 'APPROVED', draft.error);
+    assert.equal(writingCalls, 2, 'An illustrated plan from before the coverage check must be replanned and reviewed');
+    assert.equal(draft.input.bookPlanVersion, BOOK_PLAN_VERSION);
     const generated = JSON.parse((await generation.listGenerationJobs())[0].requestJson);
     assert.deepEqual(generated.bookScenes, scenes);
     assert.equal(generated.bookExcerpt, undefined, 'Raw excerpt is only needed in the local draft');
@@ -372,7 +376,7 @@ test('book excerpts queue a repairable illustrated plan with no stock or text ca
     write([{ ...draft, status: 'FAILED' }]);
     await drafts.changeDraftStatus(draft.id, draft.version, 'retry');
     await drafts.processNextCreationDraft();
-    assert.equal(writingCalls, 1, 'A saved illustrated plan survives a render queue retry');
+    assert.equal(writingCalls, 2, 'A saved checked plan survives a render queue retry');
     assert.equal((await generation.listGenerationJobs()).length, 1);
     assert.deepEqual(await illustrateSavedBookScenes('The Brass Key', legacyScenes), scenes);
     reverseIllustrations = true;
@@ -383,6 +387,103 @@ test('book excerpts queue a repairable illustrated plan with no stock or text ca
     settings.readWritingSettings = readSettings;
     writer.generateWritingModel = generate;
   }
+});
+
+function sourceSections(prompt) {
+  const prefix = 'Source sections: ';
+  const line = prompt.split('\n').find(value => value.startsWith(prefix));
+  assert.ok(line, 'The writer must receive the excerpt as ordered source sections');
+  return JSON.parse(line.slice(prefix.length));
+}
+
+test('a long book excerpt needs full coverage and repairs a compressed plan just once', async () => {
+  const { writeBookAdaptation } = require('../src/lib/bookAdaptation');
+  const writer = require('../src/lib/writingModel'), generate = writer.generateWritingModel;
+  const actions = [
+    ['The red bell rang to warn the town', 'The red bell rang out across the town. Mara left the shelter of the stone arch, crossed the empty harbor road and ran to the quay to see if any of the fishing boats had come in.'],
+    ['Mara found a wet note in the shed', 'Mara saw the wet note in the shed. It named the boat and told her where its torn red sail had last been seen.'],
+    ['A worn map lay flat on the dock', 'She set the map flat on the dock. The curve in the path led back to an old gate on the far side.'],
+    ['Ben held the gate while Mara went through', 'Ben held the gate. Mara went through it and saw the mast of the lost boat in a gap by the rocks.'],
+    ['The boat hit a post as the tide rose', 'The boat hit a post as the tide rose. The mast shook and Ben saw the torn red sail on the deck.'],
+    ['Mara cast a thin line from the bank', 'Mara cast a thin line from the bank. Ben caught the end and tied it to a post on the side of the boat.'],
+    ['Ben set both oars in the row boat', 'Ben set both oars in the row boat. He held the boat still and Mara led the lost crew back to the quay.'],
+    ['At dawn the crew came home safe', 'At dawn the crew came home safe. Mara shut the gate on her way back and Ben rang the red bell one last time.'],
+  ];
+  const background = 'The rain fell hard and wet the stone path. The sea grew gray as the wind rose. The wet sand felt cold under their feet, and the sky was thick with dark cloud. No one spoke. Waves broke.';
+  const excerpt = actions.map(([event], index) => {
+    const paragraph = Array(3).fill(background);
+    paragraph.splice(index === 0 ? 0 : index === actions.length - 1 ? 3 : 1, 0, event + '.');
+    return paragraph.join(' ');
+  }).join('\n\n');
+  assert.ok(excerpt.split(/\s+/).length > 875 && excerpt.length < 5000, 'Use a long passage inside the input limit');
+  let planning = 0, reviews = 0;
+  const batches = [];
+  writer.generateWritingModel = async body => {
+    if (body.format.properties?.opening) {
+      reviews++;
+      return Response.json({ response: JSON.stringify({ opening: true, ending: true, faithful: true, issues: [] }) });
+    }
+    const { sections } = sourceSections(body.prompt);
+    assert.equal(sections.length, 4);
+    const offset = planning % 2 * 4;
+    batches.push(...sections);
+    if (offset) assert.equal(batches.slice(-8).join(' ').replace(/\s+/g, ' '), excerpt.replace(/\s+/g, ' '), 'All source text must reach the writer');
+    const scenes = actions.slice(offset, offset + sections.length).map(([event, narration], index) => {
+      assert.ok(sections[index].includes(event), 'Each action must be in its matching source section');
+      return {
+        title: event, narration, visualPrompt: 'A watercolor showing the moment when ' + event.toLowerCase() + '.',
+        motion: 'push', sectionNumber: offset + index + 1,
+      };
+    });
+    const fragments = ['The red bell rang.', 'Mara found a wet note.', 'She studied the map.', 'Ben held the old gate.', 'The boat hit a post.', 'Mara cast a thin line.', 'Ben set both oars.', 'The crew came home safe.'];
+    planning++;
+    return Response.json({ response: JSON.stringify({ scenes: planning <= 2 ? scenes.map((scene, index) => ({ ...scene, narration: fragments[offset + index] })) : scenes }) });
+  };
+  try {
+    const scenes = await writeBookAdaptation('The Red Bell', excerpt + ' The next morning she set out for');
+    assert.equal(planning, 4);
+    assert.equal(reviews, 1, 'An abbreviated plan with the correct number of scenes must fail before model review');
+    assert.equal(scenes.length, 8);
+    assert.ok(scenes.map(scene => scene.narration).join(' ').split(/\s+/).length >= 145);
+    assert.match(scenes[0].narration, /^The red bell rang/);
+    assert.match(scenes.at(-1).narration, /^At dawn the crew came home safe/);
+    assert.ok(scenes.every(scene => !Object.hasOwn(scene, 'sectionNumber')), 'Source excerpts stay out of the render plan');
+    const narration = scenes.map(scene => scene.narration).join(' ');
+    assert.ok(narration.split(/\s+/).length > 168, 'Cover a narration that exceeds the old fixed 60-second estimate');
+    const { BOOK_PLAN_VERSION } = require('../src/lib/bookAdaptation');
+    const [draft] = await drafts.createCreationDrafts([{ ...input(), topic: 'The Red Bell', creationType: 'children-story',
+      duration: 60, autoDuration: true, reviewMode: 'final', bookExcerpt: excerpt, bookScenes: scenes, bookPlanVersion: BOOK_PLAN_VERSION }]);
+    await drafts.processNextCreationDraft();
+    const saved = read().find(item => item.id === draft.id);
+    assert.equal(saved.status, 'APPROVED', saved.error);
+    assert.equal(JSON.parse((await generation.listGenerationJobs())[0].requestJson).script, narration);
+  } finally { writer.generateWritingModel = generate; }
+});
+
+test('book coverage rejects reordered scenes and an invented ending after one repair', async () => {
+  const { writeBookAdaptation } = require('../src/lib/bookAdaptation');
+  const writer = require('../src/lib/writingModel'), generate = writer.generateWritingModel;
+  const excerpt = 'Nila found a brass key under the old pier. Arun led her to a blue locker at the rail station. They turned the key and found a dry letter inside.';
+  let planning = 0, reviews = 0;
+  writer.generateWritingModel = async body => {
+    if (body.format.properties?.opening) {
+      reviews++;
+      return Response.json({ response: JSON.stringify({ opening: true, ending: false, faithful: false, issues: ['The pasted passage ends with finding a dry letter. The extra storm is invented.'] }) });
+    }
+    const { sections } = sourceSections(body.prompt);
+    const narrations = ['Nila found a brass key under the old pier.', 'Arun led her into the station and showed Nila the locker.', 'They found a letter and ran outside as lightning set the pier on fire.'];
+    planning++;
+    return Response.json({ response: JSON.stringify({ scenes: sections.map((section, index) => ({
+      title: ['The hidden key', 'At the station', 'Inside the locker'][index], narration: narrations[index],
+      visualPrompt: ['Nila reaches under the old wooden pier to lift a brass key.', 'Arun in a dark coat leads Nila into the station near a modern blue locker.', 'Nila takes a dry letter out of the open blue locker as Arun watches.'][index],
+      motion: 'push', sectionNumber: planning === 1 && index === 0 ? sections.length : index + 1,
+    })) }) });
+  };
+  try {
+    await assert.rejects(writeBookAdaptation('The Brass Key', excerpt), /excerpt|passage|ending|faithful/i);
+    assert.equal(planning, 2);
+    assert.equal(reviews, 1, 'The final source section cannot be listed as the opening scene');
+  } finally { writer.generateWritingModel = generate; }
 });
 
 test('Krishna starter routes both languages to an authored final-review render without a writing provider', async () => {

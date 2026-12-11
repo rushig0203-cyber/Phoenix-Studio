@@ -726,7 +726,7 @@ export function boundedNarrationTempo(sourceSeconds: number, targetSeconds: numb
 }
 
 /** Duration follows measured speech within the chosen publishing range. */
-export function kidsNarrationTiming(input: Pick<KidsRenderInput, "duration" | "autoDuration" | "creationType" | "aspect" | "publishingFormat" | "targetPlatform">, sourceSeconds: number) {
+export function kidsNarrationTiming(input: Pick<KidsRenderInput, "duration" | "autoDuration" | "creationType" | "aspect" | "publishingFormat" | "targetPlatform" | "bookScenes">, sourceSeconds: number) {
   if (!Number.isFinite(sourceSeconds) || sourceSeconds <= 0 || !Number.isFinite(input.duration) || input.duration <= 0) {
     throw new Error("Narration timing needs valid measured audio and target durations.");
   }
@@ -736,7 +736,11 @@ export function kidsNarrationTiming(input: Pick<KidsRenderInput, "duration" | "a
   }
   const profile = publishingProfile(inferPublishingFormat(input));
   if (input.autoDuration) {
-    if (sourceSeconds < 5 || sourceSeconds > profile.maxDuration) {
+    const maxDuration = input.bookScenes?.length ? publishingProfile("instagram-reel").maxDuration : profile.maxDuration;
+    if (input.bookScenes?.length && (sourceSeconds < 5 || sourceSeconds > maxDuration)) {
+      throw new BookIllustrationQualityError("The full book narration lasts " + sourceSeconds.toFixed(1) + " seconds. Choose a complete passage that reads in 5–" + maxDuration + " seconds. The narration was kept at its original speed.");
+    }
+    if (sourceSeconds < 5 || sourceSeconds > maxDuration) {
       throw new Error(`The complete ${song ? "song" : "narration"} lasts ${sourceSeconds.toFixed(1)} seconds. This format supports 5–${profile.maxDuration} seconds in Phoenix. The audio was kept at its original speed.`);
     }
     return { targetSeconds: sourceSeconds, tempoFactor: 1, decision: song ? "measured-song" as const : "measured-narration" as const };

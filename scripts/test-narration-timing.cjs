@@ -44,6 +44,9 @@ test('automatic stories keep measured speech without filling a platform preset o
     assert.deepEqual(kidsNarrationTiming(input, seconds), { targetSeconds: seconds, tempoFactor: 1, decision: 'measured-narration' });
   }
   assert.throws(() => kidsNarrationTiming(input, 92), /original speed/);
+  const book = { ...input, bookScenes: [{ title: 'The closing scene', narration: 'The child reached the top of the hill.' }] };
+  assert.deepEqual(kidsNarrationTiming(book, 96.5), { targetSeconds: 96.5, tempoFactor: 1, decision: 'measured-narration' });
+  assert.throws(() => kidsNarrationTiming(book, 106), /complete passage.*original speed/);
   assert.throws(() => kidsNarrationTiming(input, 3), /original speed/);
   assert.deepEqual(kidsNarrationTiming({ ...input, creationType: 'children-song', publishingFormat: 'youtube-full' }, 161.4),
     { targetSeconds: 161.4, tempoFactor: 1, decision: 'measured-song' });

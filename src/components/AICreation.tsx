@@ -8,6 +8,7 @@ import NewsIdeas from "@/components/NewsIdeas";
 import StudioActivity from "./StudioActivity";
 import type { NewsIdea } from "@/lib/newsResearch";
 import { applyRecommendationToForm, resolveCreationRecommendation, type CreationKind, type CreationRecommendation } from "@/lib/creationRecommendations";
+import { BOOK_EXCERPT_MAX_CHARS } from "@/lib/bookLimits";
 import { creationIntent } from "@/lib/creationIntent";
 import { krishnaStoryPreset } from "@/lib/krishnaStory";
 import {
@@ -61,7 +62,10 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
   const savedWriting = !!(narration.trim() && !activeWriting.narration || visualBrief.trim() && !activeWriting.visualBrief || lyrics.trim() && !activeWriting.lyrics);
   const explicitStarter = krishnaStoryPreset(topic);
   const selectedRecommendation = selectedRecommendationId ? resolveCreationRecommendation(selectedRecommendationId) : null;
-  const createDisabled = busy || (fromBook ? readingBook : uploadingSong || (kind === "Children's song" && (songMode === "recording" ? !songAudio || !activeLyrics.trim() : songMode === "hosted-ace" ? !hostedSongConsent : !singing?.available)));
+  const bookExcerptTooLong = bookExcerpt.trim().length > BOOK_EXCERPT_MAX_CHARS;
+  const bookExcerptLimit = BOOK_EXCERPT_MAX_CHARS.toLocaleString("en-US");
+  const excerptSizeError = `Choose a complete passage of up to ${bookExcerptLimit} characters, with its opening and ending.`;
+  const createDisabled = busy || (fromBook ? readingBook || bookExcerptTooLong : uploadingSong || (kind === "Children's song" && (songMode === "recording" ? !songAudio || !activeLyrics.trim() : songMode === "hosted-ace" ? !hostedSongConsent : !singing?.available)));
   useEffect(() => {
     if (selectedRecommendationId) selectedCreateButton.current?.focus();
   }, [selectedRecommendationId]);
@@ -123,7 +127,7 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
 
   async function create(event: React.FormEvent) {
     event.preventDefault();
-    if (submitInFlight.current || (fromBook && readingBook)) return;
+    if (submitInFlight.current || (fromBook && (readingBook || bookExcerptTooLong))) return;
     if (fromBook && (bookTitle.trim().length < 3 || !bookExcerpt.trim())) {
       setError("Add the book title and paste at least 25 words from one passage.");
       return;
@@ -213,18 +217,26 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
   async function readExcerpt(file: File | undefined) {
     if (!file || readingBook || busy) return;
     setError("");
-    if (!/\.(?:txt|md)$/i.test(file.name) || file.size > 24000) {
-      setError("Choose a small .txt or .md excerpt, or paste a passage below.");
+    if (!/\.(?:txt|md)$/i.test(file.name)) {
+      setError("Choose a .txt or .md excerpt, or paste a passage below.");
+      return;
+    }
+    if (file.size > BOOK_EXCERPT_MAX_CHARS * 3) {
+      setError(excerptSizeError);
       return;
     }
     setReadingBook(true);
     try {
       const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer()).trim();
-      if (!text || text.length > 5000 || text.includes("\0")) throw new Error();
+      if (text.length > BOOK_EXCERPT_MAX_CHARS) {
+        setError(excerptSizeError);
+        return;
+      }
+      if (!text || text.includes("\0")) throw new Error();
       setBookExcerpt(text);
-      if (!bookTitle.trim()) setBookTitle(file.name.replace(/\.(?:txt|md)$/i, "").slice(0, 120));
+      setBookTitle(title => title.trim() ? title : file.name.replace(/\.(?:txt|md)$/i, "").slice(0, 120));
     } catch {
-      setError("Use a UTF-8 text file with one excerpt of up to 5,000 characters.");
+      setError("Use a UTF-8 text file containing one passage.");
     } finally {
       setReadingBook(false);
     }
@@ -247,8 +259,11 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
         {fromBook ? <div className="space-y-3">
           <label className="block text-sm font-semibold">Book or story title<input className="mt-1 w-full rounded-xl border bg-background p-2 font-normal" value={bookTitle} maxLength={120} onChange={event => setBookTitle(event.target.value)} /></label>
           <label className="block text-sm font-semibold">Add a text file <span className="font-normal text-muted-foreground">(.txt or .md)</span><input className="mt-1 block w-full text-sm font-normal" type="file" accept=".txt,.md,text/plain,text/markdown" disabled={readingBook || busy} onChange={event => { void readExcerpt(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} /></label>
-          <label className="block text-sm font-semibold">Or paste an excerpt<textarea className="mt-1 w-full rounded-xl border bg-background p-2 font-normal" rows={6} value={bookExcerpt} maxLength={5000} onChange={event => setBookExcerpt(event.target.value)} /></label>
-          <p className="text-xs text-muted-foreground">Use one passage, up to 5,000 characters. Phoenix turns it into 2D illustrations with timed narration and subtitles, ready for review. Your configured writing providers receive the title and excerpt. Your Cloudflare Workers AI Free account receives scene descriptions and generated reference art.</p>
+          <label className="block text-sm font-semibold">Or paste an excerpt
+            <textarea className="mt-1 w-full rounded-xl border bg-background p-2 font-normal" rows={6} value={bookExcerpt} disabled={readingBook} aria-invalid={bookExcerptTooLong || undefined} onChange={event => { setBookExcerpt(event.target.value); setError(""); }} />
+          </label>
+          {bookExcerptTooLong ? <p role="status" className="text-sm font-medium">{excerptSizeError}</p> : null}
+          <p className="text-xs text-muted-foreground">Use one passage, up to {bookExcerptLimit} characters. Include the opening and ending you want Phoenix to illustrate. The video length follows its narration. Your configured writing providers receive the title and excerpt. Your Cloudflare Workers AI Free account receives scene descriptions and generated reference art.</p>
         </div> : <>
         {kind === "Children's song" ? <section className="space-y-3 border-b border-border pb-4">
           <h4 className="font-semibold">Real singing + music</h4>

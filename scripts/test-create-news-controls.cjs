@@ -28,13 +28,14 @@ function harness(name, fetch, props = {}) {
     '@/components/NewsIdeas': { default: 'NewsIdeas' },
     './StudioActivity': { default: 'StudioActivity' },
     '@/lib/creationRecommendations': recommendations, '@/lib/krishnaStory': krishna,
+    '@/lib/bookLimits': pure('src/lib/bookLimits.ts'),
     '@/lib/creationIntent': { creationIntent: topic => krishna.isKrishnaStoryTopic(topic) ? "Children's short story" : 'General video' },
     '@/lib/publishingFormats': { publishingProfile: () => ({ defaultDuration: 75 }) } };
   const mod = { exports: {} }, filename = path.join(root, `src/components/${name}.tsx`);
   const code = ts.transpileModule(fs.readFileSync(filename, 'utf8'), { fileName: filename,
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   new vm.Script(code, { filename }).runInNewContext({ module: mod, exports: mod.exports, crypto: require('node:crypto').webcrypto,
-    AbortController, AbortSignal, Error, fetch: async (url, init) => { requests.push({ url, ...init }); return fetch(url, init); },
+    AbortController, AbortSignal, Error, TextDecoder, fetch: async (url, init) => { requests.push({ url, ...init }); return fetch(url, init); },
     require(key) { assert.ok(Object.hasOwn(dependencies, key), key); return dependencies[key]; },
   });
   const h = { requests, started, get tree() { return tree; }, get text() { return text(tree); },
@@ -50,6 +51,52 @@ test('empty Create gives an actionable inline message instead of silently failin
   assert.match(h.text, /Describe your video or choose an idea\/report first/); assert.equal(h.requests.length, 0);
   assert.equal(nodes(h.tree).find(n => n.type === 'form').props.noValidate, true);
 });
+test('book creation keeps pasted text intact and sends only a passage within the limit', async () => {
+  const { BOOK_EXCERPT_MAX_CHARS } = pure('src/lib/bookLimits.ts');
+  const h = harness('AICreation', async () => Response.json({ draftIds: ['12345678-1234-4234-8234-123456789abc'], count: 1 }));
+  nodes(h.tree).find(node => node.type === 'button' && text(node) === 'From a book').props.onClick(); h.render();
+  nodes(h.tree).find(node => node.type === 'input' && node.props.type !== 'file').props.onChange({ target: { value: 'The Old Gate' } }); h.render();
+  const excerpt = () => nodes(h.tree).find(node => node.type === 'textarea');
+  const submitButton = () => nodes(h.tree).find(node => node.type === 'button' && node.props.type === 'submit');
+  const oversized = 'a'.repeat(BOOK_EXCERPT_MAX_CHARS) + '.';
+  excerpt().props.onChange({ target: { value: oversized } }); h.render();
+  assert.equal(excerpt().props.maxLength, undefined);
+  assert.equal(excerpt().props.value, oversized);
+  assert.equal(excerpt().props['aria-invalid'], true);
+  assert.equal(submitButton().props.disabled, true);
+  h.submit(); await h.flush();
+  assert.equal(h.requests.length, 0);
+
+  const passage = 'A raven opens the old wooden gate. '.repeat(170) + 'The gate finally closes.';
+  assert.ok(passage.length > 5000);
+  excerpt().props.onChange({ target: { value: passage } }); h.render();
+  assert.equal(submitButton().props.disabled, false);
+  h.submit(); await h.flush();
+  assert.equal(JSON.parse(h.requests[0].body).bookExcerpt, passage);
+});
+
+test('an oversized book text file preserves the previously entered passage', async () => {
+  const { BOOK_EXCERPT_MAX_CHARS } = pure('src/lib/bookLimits.ts');
+  const h = harness('AICreation', () => assert.fail('Picking a file must not start a video'));
+  nodes(h.tree).find(node => node.type === 'button' && text(node) === 'From a book').props.onClick(); h.render();
+  const excerpt = () => nodes(h.tree).find(node => node.type === 'textarea');
+  const original = 'A raven opens the old wooden gate. The gate finally closes.';
+  excerpt().props.onChange({ target: { value: original } }); h.render();
+  const fileInput = () => nodes(h.tree).find(node => node.type === 'input' && node.props.type === 'file');
+  const importFile = (name, source) => {
+    const bytes = new TextEncoder().encode(source);
+    fileInput().props.onChange({ currentTarget: { files: [{ name, size: bytes.length, arrayBuffer: async () => bytes.buffer }] } });
+    return h.flush();
+  };
+  await importFile('too-long.txt', 'a'.repeat(BOOK_EXCERPT_MAX_CHARS + 1));
+  assert.equal(excerpt().props.value, original);
+  assert.match(h.text, /Choose a complete passage of up to/);
+  const passage = 'A raven opens the old wooden gate. '.repeat(170) + 'The gate finally closes.';
+  await importFile('the-old-gate.md', passage);
+  assert.equal(excerpt().props.value, passage);
+  assert.doesNotMatch(h.text, /Choose a complete passage of up to/);
+});
+
 test('the dedicated video workspace opens personalized ideas without creating until explicit submission', async () => {
   const closed = harness('AICreation', () => assert.fail('Opening ideas must not create a video'));
   assert.equal(nodes(closed.tree).filter(node => node.type === 'Recommendations').length, 0);

@@ -49,6 +49,7 @@ export type { PublishingFormat } from "./publishingFormats";
 export type GenerationInput = {
   research?: NewsResearch;
   bookExcerpt?: string;
+  bookPlanVersion?: number;
   bookScenes?: import("./bookAdaptation").BookScene[];
   newsVisualPolicy?: NewsVisualPolicy;
   reviewMode?: "final" | "storyboard";
