@@ -45,6 +45,7 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
   const [uploadingSong, setUploadingSong] = useState(false);
   const [ideaOpen, setIdeaOpen] = useState(!initialTopic?.trim());
   const [fromBook, setFromBook] = useState(!initialTopic?.trim());
+  const [bookExcerptOpen, setBookExcerptOpen] = useState(false);
   const [bookTitle, setBookTitle] = useState("");
   const [bookExcerpt, setBookExcerpt] = useState("");
   const [readingBook, setReadingBook] = useState(false);
@@ -57,7 +58,9 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
   const activeLyrics = activeWriting.lyrics ? lyrics : "";
   const savedWriting = !!(narration.trim() && !activeWriting.narration || visualBrief.trim() && !activeWriting.visualBrief || lyrics.trim() && !activeWriting.lyrics);
   const explicitStarter = krishnaStoryPreset(topic);
-  const bookExcerptTooLong = bookExcerpt.trim().length > BOOK_EXCERPT_MAX_CHARS;
+  const excerpt = bookExcerpt.trim();
+  const useBookExcerpt = bookExcerptOpen || Boolean(excerpt || bookTitle.trim());
+  const bookExcerptTooLong = excerpt.length > BOOK_EXCERPT_MAX_CHARS;
   const bookExcerptLimit = BOOK_EXCERPT_MAX_CHARS.toLocaleString("en-US");
   const excerptSizeError = `Choose a complete passage of up to ${bookExcerptLimit} characters, with its opening and ending.`;
   const createDisabled = busy || (fromBook ? readingBook || bookExcerptTooLong : uploadingSong || (kind === "Children's song" && (songMode === "recording" ? !songAudio || !activeLyrics.trim() : songMode === "hosted-ace" ? !hostedSongConsent : !singing?.available)));
@@ -86,7 +89,8 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
   async function create(event: React.FormEvent) {
     event.preventDefault();
     if (submitInFlight.current || (fromBook && (readingBook || bookExcerptTooLong))) return;
-    if (fromBook && !bookExcerpt.trim()) {
+    if (fromBook && useBookExcerpt && !excerpt) {
+      setBookExcerptOpen(true);
       setError("Paste or upload at least 25 words from the book.");
       return;
     }
@@ -106,7 +110,7 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
           : kind === "Business video"
             ? "business"
             : "general";
-      const payload = fromBook ? { topic: bookTitle.trim() || "Book excerpt", bookExcerpt: bookExcerpt.trim() } : {
+      const payload = fromBook ? (useBookExcerpt ? { topic: bookTitle.trim() || "Book excerpt", bookExcerpt: excerpt } : { autoBook: true }) : {
           planOnly: false,
           songMode,
           hostedSongConsent: songMode === "hosted-ace" && hostedSongConsent,
@@ -209,19 +213,23 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
           <Button type="button" size="sm" variant={fromBook ? "default" : "outline"} aria-pressed={fromBook} disabled={busy} onClick={() => { setFromBook(true); setError(""); }}>From a book</Button>
           <Button type="button" size="sm" variant={fromBook ? "outline" : "default"} aria-pressed={!fromBook} disabled={busy} onClick={() => { setFromBook(false); setError(""); }}>From an idea</Button>
         </div>
-        {fromBook ? <div className="space-y-3">
-          <label className="block text-sm font-semibold">Book or story title <span className="font-normal text-muted-foreground">(optional)</span><input className="mt-1 w-full rounded-xl border bg-background p-2 font-normal" value={bookTitle} maxLength={120} onChange={event => setBookTitle(event.target.value)} /></label>
-          <label className="block text-sm font-semibold">Add a text file <span className="font-normal text-muted-foreground">(.txt or .md)</span><input className="mt-1 block w-full text-sm font-normal" type="file" accept=".txt,.md,text/plain,text/markdown" disabled={readingBook || busy} onChange={event => { void readExcerpt(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} /></label>
-          <label className="block text-sm font-semibold">Or paste an excerpt
-            <textarea className="mt-1 w-full rounded-xl border bg-background p-2 font-normal" rows={6} value={bookExcerpt} disabled={readingBook} aria-invalid={bookExcerptTooLong || undefined} onChange={event => { setBookExcerpt(event.target.value); setError(""); }} />
-          </label>
-          {bookExcerptTooLong ? <p role="status" className="text-sm font-medium">{excerptSizeError}</p> : null}
-          <p className="text-xs text-muted-foreground">Use a complete passage up to {bookExcerptLimit} characters. Phoenix makes a vertical illustrated video with timed narration and subtitles.</p>
-          <details className="text-xs text-muted-foreground">
-            <summary className="cursor-pointer">How your excerpt is used</summary>
-            <p className="mt-2">Your configured writing providers receive the title and excerpt. Your Cloudflare Workers AI Free account receives scene descriptions and generated reference art.</p>
+        {fromBook ? <>
+          <p className="text-sm text-muted-foreground">Phoenix can pick a public-domain story and turn it into an illustrated video.</p>
+          <details className="space-y-3 border-t border-border pt-4" open={bookExcerptOpen} onToggle={event => setBookExcerptOpen(event.currentTarget.open)}>
+            <summary className="cursor-pointer text-sm font-semibold">Use your own excerpt</summary>
+            <label className="block text-sm font-semibold">Book or story title <span className="font-normal text-muted-foreground">(optional)</span><input className="mt-1 w-full rounded-xl border bg-background p-2 font-normal" value={bookTitle} maxLength={120} disabled={busy} onChange={event => setBookTitle(event.target.value)} /></label>
+            <label className="block text-sm font-semibold">Add a text file <span className="font-normal text-muted-foreground">(.txt or .md)</span><input className="mt-1 block w-full text-sm font-normal" type="file" accept=".txt,.md,text/plain,text/markdown" disabled={readingBook || busy} onChange={event => { void readExcerpt(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} /></label>
+            <label className="block text-sm font-semibold">Or paste an excerpt
+              <textarea className="mt-1 w-full rounded-xl border bg-background p-2 font-normal" rows={6} value={bookExcerpt} disabled={readingBook || busy} aria-invalid={bookExcerptTooLong || undefined} onChange={event => { setBookExcerpt(event.target.value); setError(""); }} />
+            </label>
+            <p className="text-xs text-muted-foreground">Use a complete passage up to {bookExcerptLimit} characters. Phoenix makes a vertical illustrated video with timed narration and subtitles.</p>
+            <details className="text-xs text-muted-foreground">
+              <summary className="cursor-pointer">How your excerpt is used</summary>
+              <p className="mt-2">Your configured writing providers receive the title and excerpt. Your Cloudflare Workers AI Free account receives scene descriptions and generated reference art.</p>
+            </details>
           </details>
-        </div> : <>
+          {bookExcerptTooLong ? <p role="status" className="text-sm font-medium">{excerptSizeError}</p> : null}
+        </> : <>
         {kind === "Children's song" ? <section className="space-y-3 border-b border-border pb-4">
           <h4 className="font-semibold">Real singing + music</h4>
           <label className="block text-sm font-semibold">Song source<select value={songMode} onChange={event => setSongMode(event.target.value as typeof songMode)} className="mt-1 w-full rounded-lg border bg-white p-2">
@@ -306,7 +314,7 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
         {error ? <p role="alert" className="rounded-xl bg-[#fff1e8] p-3 text-sm text-[#a74c2c]">{error}</p> : null}
         {busy ? <StudioActivity label="Preparing video" /> : null}
         <Button type="submit" disabled={createDisabled} className="bg-[#26331f] px-5 text-white">
-          {busy ? "Preparing…" : fromBook ? "Create book video" : batchCount === 10 ? "Create 10 story videos" : "Create video"}
+          {busy ? "Preparing…" : fromBook ? (useBookExcerpt ? "Create from excerpt" : "Create book video") : batchCount === 10 ? "Create 10 story videos" : "Create video"}
         </Button>
       </form>
     </section>

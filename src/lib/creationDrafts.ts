@@ -7,6 +7,7 @@ import { withFileLock } from "./fileLock";
 import { HeavyWorkWaitError, heavyWorkStatus, tryWithLocalRenderSlot } from "./renderResources";
 import { createGenerationJobs, type GenerationInput } from "./generation";
 import { createContent, type KidsRenderInput } from "./kidsRenderer";
+import { pickAutomaticBookStory } from "./automaticBookStories";
 import { BOOK_PLAN_VERSION, hasBookSceneIllustrations, writeBookAdaptation } from "./bookAdaptation";
 import { krishnaStoryPreset } from "./krishnaStory";
 import { originalSongStyle } from "./songWriting";
@@ -48,13 +49,15 @@ async function mutate<T>(fn: (drafts: CreationDraft[]) => T | Promise<T>) {
   });
 }
 
-export async function createCreationDrafts(inputs: GenerationInput[]) {
+export async function createCreationDrafts(inputs: GenerationInput[], automaticBook = false) {
   return mutate(drafts => inputs.map((input, index) => {
     input = { ...input, reviewMode: input.reviewMode || "final" };
     const requestKey = `${input.requestId || crypto.randomUUID()}:${index}`;
     const existing = drafts.find(d => d.requestKey === requestKey);
     if (existing) {
       if (existing.status === "ARCHIVED") throw new DraftConflict("This draft was removed. Start a new creation.");
+      if (automaticBook !== Boolean(existing.input.bookStoryId)) throw new DraftConflict("This request already belongs to another creation. Start a new video.");
+      if (automaticBook) return existing;
       const changedTopic = existing.input.requestTopic === undefined
         ? input.requestTopic !== "" && existing.input.topic !== input.topic
         : existing.input.requestTopic !== (input.requestTopic ?? input.topic);
@@ -63,6 +66,12 @@ export async function createCreationDrafts(inputs: GenerationInput[]) {
         throw new DraftConflict("This saved request belongs to a different idea. Start this selection as a new creation; the earlier video was kept.");
       }
       return existing;
+    }
+    // Reserve a story under the draft lock so two clicks cannot use the same unseen title.
+    if (automaticBook) {
+      const usedIds = drafts.flatMap(draft => draft.input.bookStoryId ? [draft.input.bookStoryId] : []);
+      const story = pickAutomaticBookStory(usedIds);
+      input = { ...input, topic: story.title, bookStoryId: story.id, bookScenes: story.scenes, bookPlanVersion: BOOK_PLAN_VERSION };
     }
     const now = new Date().toISOString();
     if (input.research && !input.newsVisualPolicy) input = { ...input, newsVisualPolicy: NEWS_MIXED_VISUAL_POLICY };
@@ -117,7 +126,7 @@ export function validateDraftScenes(draft: CreationDraft, scenes: DraftScene[], 
         if (scene.footage!.duration < estimated * 1.2 + 1) throw new Error(`Section ${index + 1} needs footage at least ${Math.ceil(estimated * 1.2 + 1)} seconds long, including a speech-timing margin. Choose a longer clip or shorten that section.`);
       }
     }
-  } else if (draft.input.bookExcerpt) {
+  } else if (draft.input.bookExcerpt || draft.input.bookStoryId) {
     const { bookPlanVersion, bookScenes } = draft.input;
     // Book timing is measured from the recording instead of the old nominal duration.
     if (bookPlanVersion !== BOOK_PLAN_VERSION || !hasBookSceneIllustrations(bookScenes)
@@ -242,7 +251,7 @@ let planning = false;
 const readyToPlan = (draft: CreationDraft) => (draft.status === "QUEUED" && (!draft.nextAttemptAt || Date.parse(draft.nextAttemptAt) <= Date.now())) || (draft.status === "PLANNING" && (draft.leaseUntil || 0) < Date.now());
 const isRemoteTextIdentity = (identity: string) => identity.startsWith("groq:") || identity.startsWith("cloudflare:");
 const readyForPlanningResources = (draft: CreationDraft, resources: { waitingForMemory: boolean }, quotaReady = false) => (readyToPlan(draft) || quotaReady && quotaWaiting(draft))
-  && (!resources.waitingForMemory || (draft.input.creationType === "children-song" && draft.input.songMode === "hosted-ace") || (isRemoteTextIdentity(writingModelIdentity()) && draft.input.creationType !== "children-song"));
+  && (!resources.waitingForMemory || Boolean(draft.input.bookStoryId) || (draft.input.creationType === "children-song" && draft.input.songMode === "hosted-ace") || (isRemoteTextIdentity(writingModelIdentity()) && draft.input.creationType !== "children-song"));
 
 /** Bounded cloud text planning may run while local media work awaits RAM. */
 export async function creationDraftWorkflowReady(resources: { waitingForMemory: boolean }) {
@@ -299,17 +308,19 @@ export async function processNextCreationDraft() {
     heartbeat.unref();
     try {
       let script = "";
-      const preset = !draft.input.bookExcerpt && draft.input.creationType === "children-story" ? krishnaStoryPreset(draft.input.topic, draft.input.language) : null;
+      const isBook = Boolean(draft.input.bookExcerpt || draft.input.bookStoryId);
+      const preset = !isBook && draft.input.creationType === "children-story" ? krishnaStoryPreset(draft.input.topic, draft.input.language) : null;
       const studioStory = preset?.script === draft.input.script?.trim() ? preset : null;
-      const savedBookScenes = draft.input.bookExcerpt && draft.input.bookPlanVersion === BOOK_PLAN_VERSION && hasBookSceneIllustrations(draft.input.bookScenes)
+      const savedBookScenes = isBook && (draft.input.bookStoryId || draft.input.bookPlanVersion === BOOK_PLAN_VERSION) && hasBookSceneIllustrations(draft.input.bookScenes)
         ? draft.input.bookScenes : undefined;
       // This phase is bounded text and catalogue metadata only: it must never
       // download/decode media, submit singing, or invoke the video renderer.
       const preparePlan = async () => {
-        if (draft.input.bookExcerpt) {
-          const bookScenes = savedBookScenes ?? await writeBookAdaptation(draft.input.topic, draft.input.bookExcerpt);
+        if (isBook) {
+          if (draft.input.bookStoryId && !savedBookScenes) throw new Error("This saved book plan is incomplete. Create a new automatic book video.");
+          const bookScenes = savedBookScenes ?? await writeBookAdaptation(draft.input.topic, draft.input.bookExcerpt!);
           script = bookScenes.map(scene => scene.narration).join(" ");
-          draft.input = { ...draft.input, bookScenes, bookPlanVersion: BOOK_PLAN_VERSION, script, scriptOrigin: "local-model" };
+          draft.input = { ...draft.input, bookScenes, bookPlanVersion: BOOK_PLAN_VERSION, script, scriptOrigin: draft.input.bookStoryId ? undefined : "local-model" };
           draft.scenes = bookScenes.map(scene => ({ narration: scene.narration, query: "" }));
         } else if (isStockDraft(draft)) {
           const prepared = await prepareStockCreation(draft.input, draft.scenes, async (input, scenes, stage) => {
@@ -334,7 +345,7 @@ export async function processNextCreationDraft() {
       // Supplied lyrics need no writer. New lyrics use the selected writer's normal RAM and quota admission.
       const hostedSong = draft.input.creationType === "children-song" && draft.input.songMode === "hosted-ace";
       const suppliedHostedSong = hostedSong && !!draft.input.script?.trim();
-      const savedNarration = studioStory || suppliedHostedSong || savedBookScenes;
+      const savedNarration = studioStory || suppliedHostedSong || savedBookScenes || draft.input.bookStoryId;
       const writerIdentity = savedNarration ? "" : writingModelIdentity();
       if (savedNarration) {
         await preparePlan();

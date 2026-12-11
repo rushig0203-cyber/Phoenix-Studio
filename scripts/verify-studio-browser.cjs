@@ -272,15 +272,19 @@ async function run() {
     await workflows.getByRole('link', { name: 'Create a Video', exact: true }).click();
     const bookForm = page.locator('[data-video-creation]');
     const excerpt = bookForm.getByLabel('Or paste an excerpt');
-    await excerpt.waitFor();
+    const createBookVideo = bookForm.getByRole('button', { name: 'Create book video', exact: true });
+    await createBookVideo.waitFor();
     const beforeIdeasReads = proof.apiReads.filter(read => read.includes('/api/content-suggestions?workflow=creation')).length;
-    verify('Create a Video opens directly on the book form with one create action',
+    verify('Create a Video opens on one automatic book action with the excerpt form closed',
       await bookForm.getByRole('button', { name: 'From a book', exact: true }).getAttribute('aria-pressed') === 'true'
-      && await bookForm.getByRole('button', { name: 'Create book video', exact: true }).count() === 1
+      && await createBookVideo.count() === 1 && await createBookVideo.isEnabled()
+      && !await excerpt.isVisible()
       && await bookForm.getByText('Explore suggestions', { exact: true }).count() === 0
       && await bookForm.getByRole('button', { name: /^Use idea:/ }).count() === 0);
-    await excerpt.fill('When the old bell rang, Mara opened the gate and looked down the road. A traveler came to the bridge and asked for a place to rest. Mara led the traveler back home.');
     await capture('studio-create-video');
+    await bookForm.getByText('Use your own excerpt', { exact: true }).click();
+    await excerpt.fill('When the old bell rang, Mara opened the gate and looked down the road. A traveler came to the bridge and asked for a place to rest. Mara led the traveler back home.');
+    await bookForm.getByRole('button', { name: 'Create from excerpt', exact: true }).waitFor();
     await bookForm.getByRole('button', { name: 'From an idea', exact: true }).click();
     const idea = bookForm.getByLabel('Your idea');
     await idea.fill('Krishna and Meera watch stars at night');

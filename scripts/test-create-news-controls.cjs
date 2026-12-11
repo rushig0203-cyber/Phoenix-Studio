@@ -50,8 +50,14 @@ function chooseSource(h, source) {
   h.render();
 }
 
+function useOwnExcerpt(h, open = true) {
+  nodes(h.tree).find(node => node.type === 'details' && text(node).startsWith('Use your own excerpt')).props.onToggle({ currentTarget: { open } });
+  h.render();
+}
+
 test('empty Create gives an actionable inline message instead of silently failing native form validation', async () => {
   const h = harness('AICreation', () => assert.fail('Invalid input must not reach the server'));
+  useOwnExcerpt(h);
   h.submit(); await h.flush();
   assert.match(h.text, /Paste or upload at least 25 words/);
   chooseSource(h, 'From an idea');
@@ -63,6 +69,7 @@ test('empty Create gives an actionable inline message instead of silently failin
 test('book creation keeps pasted text intact and sends only a passage within the limit', async () => {
   const { BOOK_EXCERPT_MAX_CHARS } = pure('src/lib/bookLimits.ts');
   const h = harness('AICreation', async () => Response.json({ draftIds: ['12345678-1234-4234-8234-123456789abc'], count: 1 }));
+  useOwnExcerpt(h);
   nodes(h.tree).find(node => node.type === 'input' && node.props.type !== 'file').props.onChange({ target: { value: 'The Old Gate' } }); h.render();
   const excerpt = () => nodes(h.tree).find(node => node.type === 'textarea');
   const submitButton = () => nodes(h.tree).find(node => node.type === 'button' && node.props.type === 'submit');
@@ -88,6 +95,7 @@ test('book creation keeps pasted text intact and sends only a passage within the
 test('an oversized book text file preserves the previously entered passage', async () => {
   const { BOOK_EXCERPT_MAX_CHARS } = pure('src/lib/bookLimits.ts');
   const h = harness('AICreation', () => assert.fail('Picking a file must not start a video'));
+  useOwnExcerpt(h);
   const excerpt = () => nodes(h.tree).find(node => node.type === 'textarea');
   const original = 'A raven opens the old wooden gate. The gate finally closes.';
   excerpt().props.onChange({ target: { value: original } }); h.render();
@@ -111,6 +119,9 @@ test('Create a Video opens the book form and preserves both inputs across mode s
   const field = () => nodes(h.tree).find(node => node.type === 'textarea');
   const edit = value => { field().props.onChange({ target: { value } }); h.render(); };
   const removedSuggestions = /Explore suggestions|Other categories|More ideas|News reports|Choose a story idea|Starter examples/;
+  const excerptSection = () => nodes(h.tree).find(node => node.type === 'details' && text(node).startsWith('Use your own excerpt'));
+  assert.equal(excerptSection().props.open, false);
+  useOwnExcerpt(h);
   assert.match(h.text, /Or paste an excerpt/);
   assert.doesNotMatch(h.text, removedSuggestions);
   edit('A book opens on an empty stage and closes on the last scene.');
@@ -119,6 +130,7 @@ test('Create a Video opens the book form and preserves both inputs across mode s
   assert.doesNotMatch(h.text, removedSuggestions);
   edit('Wild horses cross a shallow river.');
   chooseSource(h, 'From a book');
+  assert.equal(excerptSection().props.open, true);
   assert.equal(field().props.value, 'A book opens on an empty stage and closes on the last scene.');
   chooseSource(h, 'From an idea');
   assert.equal(field().props.value, 'Wild horses cross a shallow river.');
@@ -138,10 +150,38 @@ test('creation shows shared activity while pending and preserves a retryable ser
   assert.equal(nodes(h.tree).find(node => node.type === 'textarea').props.value, 'Otters swimming in a river');
   assert.equal(nodes(h.tree).find(node => node.type === 'button' && node.props.type === 'submit').props.disabled, false);
 });
+test('one click selects a book automatically and keeps the same request ID after an uncertain response', async () => {
+  let attempts = 0;
+  const h = harness('AICreation', async () => ++attempts === 1
+    ? Response.json({ error: 'Temporary failure' }, { status: 503 })
+    : Response.json({ draftIds: [draftId], count: 1 }));
+  const buttons = nodes(h.tree).filter(node => node.type === 'button' && node.props.type === 'submit');
+  assert.equal(buttons.length, 1);
+  assert.equal(text(buttons[0]), 'Create book video');
+  assert.equal(buttons[0].props.disabled, false);
+  h.submit(); h.submit(); await h.flush();
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.started.length, 0);
+  h.submit(); await h.flush();
+  assert.equal(h.requests.length, 2);
+  const { requestId } = JSON.parse(h.requests[0].body);
+  assert.ok(requestId);
+  for (const request of h.requests) {
+    assert.equal(request.url, '/api/generations');
+    assert.deepEqual(JSON.parse(request.body), { autoBook: true, requestId });
+  }
+  assert.equal(h.started.length, 1);
+  assert.equal(h.started[0].bookDraftId, draftId);
+  assert.equal(h.closed, 0);
+});
+
 test('a title-free book excerpt queues once and keeps Create open to follow the returned draft', async () => {
   const h = harness('AICreation', async () => Response.json({ draftIds: [draftId], count: 1 }));
   const passage = 'A raven finds the gate closed when it comes home. It lifts the old latch with its beak, walks inside, and lets the gate fall shut.';
+  useOwnExcerpt(h);
   nodes(h.tree).find(node => node.type === 'textarea').props.onChange({ target: { value: passage } }); h.render();
+  useOwnExcerpt(h, false);
+  assert.equal(text(nodes(h.tree).find(node => node.type === 'button' && node.props.type === 'submit')), 'Create from excerpt');
   h.submit(); h.submit(); await h.flush();
   assert.equal(h.requests.length, 1);
   assert.equal(h.requests[0].url, '/api/generations');

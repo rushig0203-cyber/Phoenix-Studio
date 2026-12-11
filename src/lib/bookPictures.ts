@@ -4,6 +4,7 @@ import path from "node:path";
 import { writeAtomicJson } from "./atomicJson";
 import { generateBookIllustration, requireBookIllustrationSettings } from "./bookIllustrationProvider";
 import { checkBookIllustration } from "./bookVisualVerification";
+import { automaticBookStory } from "./automaticBookStories";
 import type { BookScene } from "./bookAdaptation";
 
 type SceneCue = { start: number; end: number; text: string };
@@ -34,6 +35,7 @@ async function hasPaperFooter(sharp: (typeof import("sharp"))["default"], pictur
 type BookPictures = {
   directory: string;
   scenes: BookScene[];
+  bookStoryId?: string;
   cues: SceneCue[];
   duration: number;
   width: number;
@@ -44,7 +46,7 @@ type BookPictures = {
 };
 
 /** Reuse only a previously checked picture for this exact beat and continuity reference. */
-export async function prepareBookPictures({directory, scenes, cues, duration, width, height, fps, onStage, encodeShot}: BookPictures) {
+export async function prepareBookPictures({directory, scenes, bookStoryId, cues, duration, width, height, fps, onStage, encodeShot}: BookPictures) {
   if (!Number.isFinite(duration) || duration <= 0 || duration > 210 || scenes.length < 1 || scenes.length > 8 || cues.length !== scenes.length
     || scenes.some((scene, index) => {
       const cue = cues[index];
@@ -52,6 +54,12 @@ export async function prepareBookPictures({directory, scenes, cues, duration, wi
         || !Number.isFinite(cue.start) || !Number.isFinite(cue.end) || cue.start < 0 || cue.start >= duration || cue.end <= cue.start
         || cue.end > duration + .01 || index > 0 && cue.start + .000001 < cues[index - 1].end;
     })) throw new BookIllustrationQualityError("Saved book illustrations and narration do not match. Try the saved excerpt again.");
+
+  const story = bookStoryId ? automaticBookStory(bookStoryId) : undefined;
+  if (bookStoryId && (!story || story.artwork.length !== scenes.length || story.scenes.length !== scenes.length
+    || scenes.some((scene, index) => scene.narration !== story.scenes[index].narration || scene.visualPrompt !== story.scenes[index].visualPrompt))) {
+    throw new BookIllustrationQualityError("The saved book scenes do not match the bundled illustrations. Create another automatic book video.");
+  }
 
   const cuts = [0, ...cues.slice(1).map(cue => Math.round(cue.start * fps)), Math.ceil(duration * fps)];
   if (cuts.slice(1).some((cut, index) => cut - cuts[index] < Math.floor(.5 * fps))) {
@@ -72,6 +80,14 @@ export async function prepareBookPictures({directory, scenes, cues, duration, wi
       const filename = "book-shot-" + (index + 1);
       const image = filename + ".jpg";
       const picturePath = path.join(directory, image);
+      if (story) {
+        const artwork = story.artwork[index];
+        if (!/^[a-z0-9][a-z0-9-]{1,80}\.(?:jpe?g|webp)$/u.test(artwork)) throw new BookIllustrationQualityError("A bundled book illustration has an invalid filename.");
+        const file = path.join(process.cwd(), "public", "book-story-art", artwork);
+        const picture = await sharp(file, { limitInputPixels: 4_000_000 }).resize(width, height, { fit: "cover" }).jpeg({ quality: 90 }).toBuffer();
+        await fs.writeFile(picturePath, picture);
+        continue;
+      }
       const markerPath = path.join(directory, filename + ".json");
       const key = hash(JSON.stringify(["book-picture-v4", scene.narration, scene.visualPrompt, reference ? hash(reference) : null, width, height]));
       const readMarker = await fs.readFile(markerPath, "utf8").then(value => {

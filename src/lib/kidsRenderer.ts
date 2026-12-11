@@ -35,6 +35,7 @@ export type KidsRenderInput = {
   scriptLocked?: boolean;
   sceneNarration?: string[];
   bookScenes?: BookScene[];
+  bookStoryId?: string;
   songMode?: "recording" | "local-ace" | "hosted-ace";
   songStyle?: string;
   songAudioId?: string;
@@ -976,9 +977,9 @@ export async function renderKidsVideo(
   }
 
   if (bookScenes) {
-    await onProgress(38, `Drawing ${bookScenes.length} book scenes`);
+    await onProgress(38, input.bookStoryId ? "Preparing the illustrated scenes" : `Drawing ${bookScenes.length} book scenes`);
     await prepareBookPictures({
-      directory, scenes: bookScenes, cues: measuredScenes!, duration: targetSeconds, width, height, fps: outputFps,
+      directory, scenes: bookScenes, bookStoryId: input.bookStoryId, cues: measuredScenes!, duration: targetSeconds, width, height, fps: outputFps,
       onStage: stage => onProgress(38, stage),
       async encodeShot(image, video, frames, motion) {
         const progress = "on/" + Math.max(1, frames - 1);
@@ -1092,7 +1093,7 @@ export async function renderKidsVideo(
       `Final picture is ${rendered.video.width || 0}x${rendered.video.height || 0}; expected ${width}x${height}.`
     );
   }
-  const textCheck = bookScenes ? { reason: "Adapted from the supplied book excerpt.", score: 0 } : checkKidsScript(captions,targetSeconds,song);
+  const textCheck = bookScenes ? { reason: input.bookStoryId ? "Retold from a public-domain story." : "Adapted from the supplied book excerpt.", score: 0 } : checkKidsScript(captions,targetSeconds,song);
   const visualDescription = animationBackground
     ? `${animationBackground.credits.length} licensed moving Pixabay scenery backgrounds with articulated original characters`
     : "original 2D animation with moving limbs, expressions, and caption-matched action props";

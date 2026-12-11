@@ -453,7 +453,10 @@ export default function DashboardClient() {
         <div hidden={workspace !== "video"} data-creation-workspace="video" className={styles.videoArea}>
           {aiOpen ? <AICreation key={idea?.id || "custom"} initialKind={idea?.workflow === "business" ? "Business video" : idea?.workflow === "children-story" ? "Children's short story" : "General video"} initialTopic={idea?.title} onClose={() => closeWorkspace("video")} onStarted={(message, bookId) => started(message || "Video queued. Follow its progress below.", "creation", bookId)} /> : workspace === "video" ? (
             bookDraftId && (bookDraft || loading) && bookJob?.status !== "CANCELLED" && !bookNeedsAttention
-              ? <StudioActivity label={bookJob?.stage || bookDraft?.stage || "Preparing your book video"} percent={bookJob?.progress} />
+              ? <div className="space-y-3">
+                <StudioActivity label={bookJob?.stage || bookDraft?.stage || "Preparing your book video"} percent={bookJob?.progress} />
+                <Button size="sm" variant="outline" onClick={() => { setIdea(null); setAiOpen(true); }}>Create another video</Button>
+              </div>
               : <div className="space-y-3">
                 {bookNeedsAttention ? <p role="status" className="text-sm">
                   {bookJob?.error || bookDraft?.error || "This book video needs attention."}{" "}

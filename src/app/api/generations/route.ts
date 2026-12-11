@@ -18,7 +18,6 @@ import { localSingingStatus } from "@/lib/localSinging";
 import { assertLocalRequest } from "@/lib/localRequest";
 import { readWritingSettings } from "@/lib/writingSettings";
 import { bookExcerptSchema } from "@/lib/bookAdaptation";
-import { requireBookIllustrationSettings } from "@/lib/bookIllustrationProvider";
 import { researchNews } from "@/lib/newsResearch";
 import { buildKidsStorySeries, inventKidsIdea, kidsRendererAvailable } from "@/lib/kidsRenderer";
 import { HINDI_KRISHNA_STORY_TITLE, KRISHNA_STORY_TITLE, krishnaStoryPreset } from "@/lib/krishnaStory";
@@ -40,6 +39,7 @@ const schema = z.object({
   songAudioId: z.string().uuid().optional(),
   requestId: z.string().uuid().optional(),
   recommendationId: z.string().trim().min(1).max(160).optional(),
+  autoBook: z.boolean().default(false),
   bookExcerpt: bookExcerptSchema.optional(),
   topic: z.string().max(500).default(""),
   autoIdea: z.boolean().default(false),
@@ -81,13 +81,11 @@ export async function POST(request: Request) {
     }
 
     const data = parsed.data;
-    if (data.bookExcerpt) {
-      if (data.topic.trim().length < 3 || data.newsId || data.recommendationId || data.script?.trim() || data.visualTerms?.length || data.autoIdea || data.batchCount !== 1) {
-        return NextResponse.json({ error: "Enter a title and one book excerpt to create an illustrated video." }, { status: 400 });
-      }
-      try { requireBookIllustrationSettings(); }
-      catch (error) {
-        return NextResponse.json({ error: error instanceof Error ? error.message : "Connect Cloudflare Workers AI Free in Writing settings to create book illustrations." }, { status: 503 });
+    const isBook = data.autoBook || Boolean(data.bookExcerpt);
+    if (isBook) {
+      const invalidSource = data.autoBook ? Boolean(data.bookExcerpt || data.topic.trim()) : data.topic.trim().length < 3;
+      if (invalidSource || data.newsId || data.recommendationId || data.script?.trim() || data.visualTerms?.length || data.autoIdea || data.batchCount !== 1) {
+        return NextResponse.json({ error: "Use automatic book selection or submit one excerpt with a title." }, { status: 400 });
       }
       data.creationType = "children-story"; // Reuse the local timed-speech and rendering worker.
       data.autoDuration = true;
@@ -124,7 +122,7 @@ export async function POST(request: Request) {
       }
     }
     const children = data.creationType === "children-story" || data.creationType === "children-song";
-    const studioStory = !data.bookExcerpt && data.creationType === "children-story" && data.batchCount === 1 && !data.autoIdea && !data.script?.trim()
+    const studioStory = !isBook && data.creationType === "children-story" && data.batchCount === 1 && !data.autoIdea && !data.script?.trim()
       ? krishnaStoryPreset(data.topic, data.language) : null;
     // Current creation UI uses a bounded plan, not a platform-length selector.
     // Older/manual callers and children's minimums keep their existing contract.
@@ -133,7 +131,7 @@ export async function POST(request: Request) {
       data.duration = data.script?.trim() ? Math.max(8, Math.min(90, Math.floor(words / 2.7))) : recommendation?.visualSubject ? 35 : 60;
       data.publishingFormat = "youtube-short";
     }
-    const needsWriter = !studioStory && (!data.script?.trim() || (!children && !data.visualTerms?.length));
+    const needsWriter = !isBook && !studioStory && (!data.script?.trim() || (!children && !data.visualTerms?.length));
     if (needsWriter) {
       const writer = readWritingSettings();
       if (writer.provider === "groq" && (!writer.apiKey || !writer.freePlanConfirmed)) return NextResponse.json({ error: "Set up your Groq Free-plan key in Studio health → Writing settings before creating a video. No local or paid fallback will be used." }, { status: 503 });
@@ -164,7 +162,7 @@ export async function POST(request: Request) {
 
     if (children && !(await kidsRendererAvailable(data.creationType !== "children-song" && needsWriter))) {
       return NextResponse.json({
-        error: "The illustrated video renderer is unavailable. Check your selected writer, FFmpeg and Windows local voice in Studio health.",
+        error: isBook ? "The local book renderer is unavailable. Check FFmpeg and Windows voice in Studio health." : "The illustrated video renderer is unavailable. Check your selected writer, FFmpeg and Windows local voice in Studio health.",
       }, { status: 503 });
     }
     if (!children && !(await generatorReachable())) {
@@ -175,7 +173,7 @@ export async function POST(request: Request) {
     const baseTopic = studioStory ? (studioStory.language === "Hindi" ? HINDI_KRISHNA_STORY_TITLE : KRISHNA_STORY_TITLE) : children && data.autoIdea
       ? await inventKidsIdea(data.creationType as "children-story" | "children-song")
       : data.topic.trim();
-    if (baseTopic.length < 3) {
+    if (!data.autoBook && baseTopic.length < 3) {
       return NextResponse.json({ error: "Enter an idea or turn on ‘Let Phoenix invent it’." }, { status: 400 });
     }
 
@@ -203,7 +201,7 @@ export async function POST(request: Request) {
       targetPlatform: profile.platform,
       publishingFormat,
       creationType: data.creationType,
-      audienceAge: children && !data.bookExcerpt ? "3-6" : undefined,
+      audienceAge: children && !isBook ? "3-6" : undefined,
       script: studioStory?.script || data.script,
       scriptOrigin: data.script?.trim() ? "owner" : undefined,
       visualTerms: data.visualTerms,
@@ -229,13 +227,13 @@ export async function POST(request: Request) {
 
     // Both modes use the durable planner. Normal creation proceeds to rendering
     // automatically. Older clients' planOnly flag no longer creates an approval gate.
-    const drafts = await createCreationDrafts(inputs);
+    const drafts = await createCreationDrafts(inputs, data.autoBook);
     return NextResponse.json({
       draftIds: drafts.map(draft => draft.id),
       count: drafts.length,
       status: drafts[0].status,
       planOnly: false,
-      title: baseTopic,
+      title: data.autoBook ? drafts[0].input.topic : baseTopic,
     }, { status: 201 });
   } catch (error) {
     console.error("[ai-creation] queue failed", error);

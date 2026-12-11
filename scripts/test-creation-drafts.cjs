@@ -306,18 +306,131 @@ test('generation API always finishes automatically, including older plan-only su
   } finally { kids.kidsRendererAvailable = original; }
 });
 
+test('automatic book creation uses bundled scenes without writing or remote artwork', async () => {
+  const kids = require('../src/lib/kidsRenderer'), settings = require('../src/lib/writingSettings'), writer = require('../src/lib/writingModel');
+  const artwork = require('../src/lib/bookIllustrationProvider');
+  const resources = require('../src/lib/renderResources');
+  const { BOOK_PLAN_VERSION } = require('../src/lib/bookAdaptation');
+  const { automaticBookStory } = require('../src/lib/automaticBookStories');
+  const available = kids.kidsRendererAvailable, readSettings = settings.readWritingSettings, generate = writer.generateWritingModel;
+  const requireArtwork = artwork.requireBookIllustrationSettings, readResources = resources.heavyWorkStatus;
+  kids.kidsRendererAvailable = async needWriter => { assert.equal(needWriter, false); return true; };
+  settings.readWritingSettings = () => ({ provider: 'ollama', model: 'fixture-unavailable' });
+  writer.generateWritingModel = async () => assert.fail('An automatic book opened the writer');
+  artwork.requireBookIllustrationSettings = () => assert.fail('An automatic book checked remote illustration settings');
+  resources.heavyWorkStatus = async () => ({ waitingForMemory: true });
+  try {
+    const route = require('../src/app/api/generations/route');
+    const send = body => route.POST(new Request('http://localhost/api/generations', { method: 'POST', headers: { origin: 'http://localhost' }, body: JSON.stringify(body) }));
+    const request = { autoBook: true, requestId: crypto.randomUUID() };
+    const excerpt = 'Nila found a brass key under the old pier. Arun led her to a blue locker at the rail station. They turned the key and found a dry letter inside.';
+    assert.equal((await send({ ...request, topic: 'The Brass Key', bookExcerpt: excerpt })).status, 400);
+    assert.equal(read().length, 0);
+
+    const response = await send(request);
+    assert.equal(response.status, 201);
+    const created = await response.json();
+    const duplicate = await send(request);
+    assert.equal(duplicate.status, 201);
+    const duplicateData = await duplicate.json();
+    assert.deepEqual(duplicateData.draftIds, created.draftIds);
+    assert.equal(duplicateData.title, created.title);
+    assert.equal(read().length, 1);
+
+    await drafts.processNextCreationDraft();
+    const [draft] = read();
+    assert.equal(draft.status, 'APPROVED', draft.error);
+    const story = automaticBookStory(draft.input.bookStoryId);
+    assert.ok(story, 'The draft must retain the selected story identity');
+    assert.equal(created.title, story.title);
+    assert.equal(story.artwork.length, story.scenes.length);
+    assert.equal(new Set(story.artwork).size, story.artwork.length);
+    for (const name of story.artwork) {
+      assert.equal(path.basename(name), name);
+      assert.ok(fs.statSync(path.join(project, 'public', 'book-story-art', name)).size > 0);
+    }
+    const jobs = await generation.listGenerationJobs();
+    assert.equal(jobs.length, 1);
+    const render = JSON.parse(jobs[0].requestJson);
+    assert.equal(render.bookStoryId, story.id);
+    assert.equal(render.bookPlanVersion, BOOK_PLAN_VERSION);
+    assert.equal(render.bookExcerpt, undefined);
+    assert.equal(render.autoDuration, true);
+    assert.equal(render.scriptLocked, true);
+    assert.deepEqual(render.bookScenes, story.scenes);
+    assert.deepEqual(render.sceneNarration, story.scenes.map(scene => scene.narration));
+    assert.equal(render.script, render.sceneNarration.join(' '));
+
+    const next = await send({ ...request, requestId: crypto.randomUUID() });
+    assert.equal(next.status, 201);
+    const nextData = await next.json();
+    assert.notEqual(nextData.title, story.title);
+    assert.notDeepEqual(nextData.draftIds, created.draftIds);
+  } finally {
+    kids.kidsRendererAvailable = available;
+    settings.readWritingSettings = readSettings;
+    writer.generateWritingModel = generate;
+    artwork.requireBookIllustrationSettings = requireArtwork;
+    resources.heavyWorkStatus = readResources;
+  }
+});
+
+test('writer quota keeps the owner excerpt queued for automatic recovery', async () => {
+  const kids = require('../src/lib/kidsRenderer'), settings = require('../src/lib/writingSettings'), writer = require('../src/lib/writingModel');
+  const available = kids.kidsRendererAvailable, readSettings = settings.readWritingSettings, generate = writer.generateWritingModel;
+  const excerpt = 'Nila found a brass key under the old pier. Arun led her to a blue locker at the rail station. They turned the key and found a dry letter inside.';
+  let configured = false, writingCalls = 0;
+  kids.kidsRendererAvailable = async () => true;
+  settings.readWritingSettings = () => ({ provider: 'groq', apiKey: configured ? 'fixture-key' : undefined, freePlanConfirmed: configured });
+  writer.generateWritingModel = async () => {
+    writingCalls++;
+    throw new writer.WritingQuotaWaitError('Both configured free writers are quota-limited.', 90_000);
+  };
+  try {
+    const route = require('../src/app/api/generations/route');
+    const send = body => route.POST(new Request('http://localhost/api/generations', { method: 'POST', headers: { origin: 'http://localhost' }, body: JSON.stringify(body) }));
+    const response = await send({ topic: 'The Brass Key', bookExcerpt: excerpt, requestId: crypto.randomUUID() });
+    assert.equal(response.status, 201);
+    configured = true;
+    await drafts.processNextCreationDraft();
+    const [draft] = read();
+    assert.equal(draft.status, 'QUEUED', draft.error);
+    assert.equal(draft.writerQuotaWait, true);
+    assert.match(draft.stage, /quota-limited/);
+    assert.ok(Date.parse(draft.nextAttemptAt) > Date.now());
+    assert.equal(draft.input.bookExcerpt, excerpt);
+    assert.equal(draft.input.bookStoryId, undefined, 'The owner’s excerpt must never be switched to a different book');
+    assert.equal((await generation.listGenerationJobs()).length, 0);
+    assert.equal(writingCalls, 1);
+
+    const automatic = await send({ autoBook: true, requestId: crypto.randomUUID() });
+    assert.equal(automatic.status, 201);
+    const { draftIds: [automaticId] } = await automatic.json();
+    // Treat both writers as still in cooldown while the selected local storyboard proceeds.
+    const backupReady = writer.writerQuotaBackupReady;
+    writer.writerQuotaBackupReady = async () => false;
+    try { await drafts.processNextCreationDraft(); }
+    finally { writer.writerQuotaBackupReady = backupReady; }
+    const saved = read();
+    assert.equal(saved.find(item => item.id === draft.id).status, 'QUEUED');
+    const automaticDraft = saved.find(item => item.id === automaticId);
+    assert.equal(automaticDraft.status, 'APPROVED', automaticDraft.error);
+    assert.equal(writingCalls, 1);
+    const jobs = await generation.listGenerationJobs();
+    assert.equal(jobs.length, 1);
+    assert.ok(JSON.parse(jobs[0].requestJson).bookStoryId);
+  } finally {
+    kids.kidsRendererAvailable = available;
+    settings.readWritingSettings = readSettings;
+    writer.generateWritingModel = generate;
+  }
+});
+
 test('book excerpts queue a repairable illustrated plan with no stock or text cards', async () => {
   const kids = require('../src/lib/kidsRenderer'), settings = require('../src/lib/writingSettings'), writer = require('../src/lib/writingModel');
   const { BOOK_PLAN_VERSION, illustrateSavedBookScenes } = require('../src/lib/bookAdaptation');
-  const artwork = require('../src/lib/bookIllustrationProvider');
-  const originalArtworkSettings = artwork.requireBookIllustrationSettings;
   const available = kids.kidsRendererAvailable, readSettings = settings.readWritingSettings, generate = writer.generateWritingModel;
-  let freeArtwork = false;
-  artwork.requireBookIllustrationSettings = () => {
-    if (!freeArtwork) throw new Error('Set up Cloudflare Workers AI Free for book illustrations.');
-    return { provider: 'cloudflare', apiKey: 'fixture-key', accountId: 'a'.repeat(32), freePlanConfirmed: true };
-  };
-  kids.kidsRendererAvailable = async needWriter => { assert.equal(needWriter, true); return true; };
+  kids.kidsRendererAvailable = async needWriter => { assert.equal(needWriter, false); return true; };
   settings.readWritingSettings = () => ({ provider: 'groq', apiKey: 'fixture-key', freePlanConfirmed: true });
   const excerpt = 'Nila found a brass key beneath the storm-battered pier. Arun recalled that it fitted a blue locker in the empty railway station. They carried it there before dawn and found a dry letter waiting inside.';
   const scenes = [
@@ -350,11 +463,6 @@ test('book excerpts queue a repairable illustrated plan with no stock or text ca
     const send = data => route.POST(new Request('http://localhost/api/generations', { method: 'POST', headers: { origin: 'http://localhost' }, body: JSON.stringify({ topic: 'The Brass Key', bookExcerpt: excerpt, requestId, ...data }) }));
     assert.equal((await send({ newsId: 'b'.repeat(32) })).status, 400);
     assert.equal((await send({ bookExcerpt: 'Too short.' })).status, 400);
-    const unavailable = await send({});
-    assert.equal(unavailable.status, 503);
-    assert.match((await unavailable.json()).error, /Cloudflare Workers AI Free/);
-    assert.equal(read().length, 0);
-    freeArtwork = true;
     assert.equal((await send({})).status, 201);
     assert.equal((await send({ bookExcerpt: `${excerpt} Arun then opened the letter.` })).status, 409);
     assert.equal(writingCalls, 0);
@@ -382,7 +490,6 @@ test('book excerpts queue a repairable illustrated plan with no stock or text ca
     reverseIllustrations = true;
     await assert.rejects(illustrateSavedBookScenes('The Brass Key', legacyScenes), /scene order/);
   } finally {
-    artwork.requireBookIllustrationSettings = originalArtworkSettings;
     kids.kidsRendererAvailable = available;
     settings.readWritingSettings = readSettings;
     writer.generateWritingModel = generate;
