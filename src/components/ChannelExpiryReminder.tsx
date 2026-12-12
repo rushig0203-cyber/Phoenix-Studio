@@ -22,7 +22,7 @@ export default function ChannelExpiryReminder() {
         const now = Date.now();
         setNotices(channels.flatMap(channel => {
           const notice = channelRenewalNotice(channel, now);
-          return notice ? [`${channelNames[channel.platform]} — ${notice}`] : [];
+          return notice ? [`${channelNames[channel.platform]}${channel.name ? " · " + channel.name : ""} — ${notice}`] : [];
         }));
       } catch { /* Settings can still be opened if the status check is unavailable. */ }
       finally { checking = false; }

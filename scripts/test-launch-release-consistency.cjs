@@ -52,6 +52,9 @@ test('both activation guards skip recognized settings, preserve queued uploads a
     try {
       [IO.File]::WriteAllText((Join-Path $publications 'instagram-posting-defaults.json'), '{"version":1,"accountId":"123456789","userTags":["fixture_user"],"locationQuery":"Switzerland"}')
       [IO.File]::WriteAllText((Join-Path $publications 'instagram-story-business.json'), '{"version":1,"accountId":"123456789","connectionRevision":"fixture-revision","accountType":"BUSINESS","confirmedAt":"2026-10-11T00:00:00.000Z"}')
+      [IO.File]::WriteAllText((Join-Path $publications 'instagram-posting-defaults-acct-0123456789abcdef0123456789abcdef.json'), '{}')
+      [IO.File]::WriteAllText((Join-Path $publications 'instagram-story-business-acct-0123456789abcdef0123456789abcdef.json'), '{}')
+      if (Test-PhoenixPublicationPreferenceFile 'instagram-story-business-acct-wrong.json') { throw 'A malformed preference filename is not exempt' }
       $cases = @(
         @{ json = '{"status":"QUEUED"}'; blocked = $true },
         @{ json = '{"status":"UPLOADING"}'; blocked = $true },
@@ -126,11 +129,19 @@ test('both activation guards allow only a proved untouched Story waiting on a st
     $reviewId = '11111111-1111-4111-8111-111111111111'
     $parentId = '22222222-2222-4222-8222-222222222222'
     $storyId = '33333333-3333-4333-8333-333333333333'
-    $storyPath = Join-Path $publications ($reviewId + '-instagram-story.json')
-    $parentPath = Join-Path $publications ($reviewId + '-instagram.json')
+    $storyBase = Join-Path $publications ($reviewId + '-instagram-story')
+    $parentBase = Join-Path $publications ($reviewId + '-instagram')
+    $scope = (Get-PhoenixPublicationGuardDigest ([Text.Encoding]::UTF8.GetBytes('fixture-account'))).Substring(0, 32).ToLowerInvariant()
     try {
       $cases = @(
         @{ name = 'untouched dependent Story'; allowed = $true; change = {} },
+        @{ name = 'scoped Story and scoped Reel'; scopedStory = $true; scopedReel = $true; allowed = $true },
+        @{ name = 'legacy Story and scoped Reel'; scopedReel = $true; allowed = $true },
+        @{ name = 'scoped Story and legacy Reel'; scopedStory = $true; allowed = $true },
+        @{ name = 'scoped Story lock'; scopedStory = $true; scopedReel = $true; lock = 'story.operation' },
+        @{ name = 'abandoned scoped Reel lock'; scopedStory = $true; scopedReel = $true; lock = 'parent.operation'; dead = $true; allowed = $true },
+        @{ name = 'other account with same review'; scopedStory = $true; scopedReel = $true; change = { $parent.accountId = 'other-account' } },
+        @{ name = 'scoped approval uses legacy lock'; scopedStory = $true; scopedReel = $true; lock = 'story' },
         @{ name = 'matching large Windows inode'; allowed = $true; change = { $story.fingerprint.ino = 10000000000000000; $parent.fingerprint.ino = 10000000000000000 } },
         @{ name = 'ordinary queue'; change = { $story.Remove('kind'); $story.Remove('parentReelId') } },
         @{ name = 'standalone Story'; change = { $story.standaloneStory = $true } },
@@ -181,6 +192,12 @@ test('both activation guards allow only a proved untouched Story waiting on a st
           $parent = @{ version = 1; id = $parentId; reviewId = $reviewId; platform = 'instagram'; companionStoryApproved = $true;
             status = 'FAILED'; phase = 'created'; bytesUploaded = 0; percent = 0; accountId = 'fixture-account'; connectionRevision = 'fixture-revision';
             renderTarget = 'instagram'; totalBytes = 1024; fingerprint = @{ size = 1024; mtimeMs = 1; ctimeMs = 1; ino = 1; dev = 1 } }
+          $storyPath = $storyBase + '.json'; $parentPath = $parentBase + '.json'
+          if ($case.scopedStory) { $story.scope = $scope; $storyPath = $storyBase + '-acct-' + $scope + '.json' }
+          if ($case.scopedReel) {
+            [IO.File]::WriteAllText($parentPath, '{"status":"FAILED","accountId":"other-account"}')
+            $parent.scope = $scope; $parentPath = $parentBase + '-acct-' + $scope + '.json'
+          }
           if ($case.change) { & $case.change | Out-Null }
           [IO.File]::WriteAllText($storyPath, ($story | ConvertTo-Json -Depth 8))
           [IO.File]::WriteAllText($parentPath, ($parent | ConvertTo-Json -Depth 8))
@@ -188,8 +205,8 @@ test('both activation guards allow only a proved untouched Story waiting on a st
             $lockPath = switch ($case.lock) {
               'story.operation' { $storyPath + '.operation.lock' }
               'parent.operation' { $parentPath + '.operation.lock' }
-              'story' { $storyPath + '.lock' }
-              'parent' { $parentPath + '.lock' }
+              'story' { $storyBase + '.json.lock' }
+              'parent' { $parentBase + '.json.lock' }
               'stream' { Join-Path $publications '.publication-stream.lock' }
               'vault' { $vaultLock }
             }
@@ -216,7 +233,7 @@ test('both activation guards allow only a proved untouched Story waiting on a st
     }
   `;
   const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', code],
-    { cwd: project, windowsHide: true, encoding: 'utf8', timeout: 20000 });
+    { cwd: project, windowsHide: true, encoding: 'utf8', timeout: 45000 });
   assert.equal(result.status, 0, result.stderr || result.stdout);
   assert.match(result.stdout, /stopped Story guard checks passed/);
 });

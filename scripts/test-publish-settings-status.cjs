@@ -40,6 +40,15 @@ test('legacy preferences reports encrypted-channel identity and uploading permis
   assert.deepEqual(app.calls, [{ origin: 'http://localhost:3000' }]);
 });
 
+test('a verified second channel counts as an available publishing destination', async () => {
+  const app = route([{ platform: 'youtube', connected: false, publishReady: false }, { platform: 'youtube', slot: 'secondary', connected: true, publishReady: true }]);
+  const response = await app.exports.GET(new Request('http://localhost:3000/api/settings/publish'));
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.equal(data.youtubeConnected, true);
+  assert.equal(data.youtubePublishReady, true);
+});
+
 test('the retired preference form cannot save ignored settings or pasted tokens', () => {
   const app = route([{ platform: 'youtube', connected: false, publishReady: false }]);
   assert.equal(app.exports.POST, undefined);

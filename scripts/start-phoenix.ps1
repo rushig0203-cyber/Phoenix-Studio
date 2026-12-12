@@ -58,7 +58,7 @@ function Assert-PhoenixReleaseIdle([string]$Root, $Health) {
     }
     $publications = Join-Path $Root 'storage\private\review-publications'
     foreach ($file in @(Get-ChildItem -LiteralPath $publications -Filter '*.json' -File -ErrorAction SilentlyContinue)) {
-        if ($file.Name -in @('instagram-posting-defaults.json', 'instagram-story-business.json')) { continue }
+        if (Test-PhoenixPublicationPreferenceFile $file.Name) { continue }
         $uploads = @(Read-PhoenixReleaseRecords $file.FullName -Single)
         if ($uploads.Count -ne 1 -or $uploads[0].status -isnot [string] -or $uploads[0].status -notin @('QUEUED', 'UPLOADING', 'PROCESSING', 'COMPLETE', 'FAILED', 'NEEDS_CHECK')) {
             throw 'Cannot safely verify saved upload state for activation. Check its posting status; no process was stopped.'

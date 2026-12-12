@@ -75,6 +75,48 @@ function environment(t, channels, handlePost) {
   return requests;
 }
 
+test("adding a second YouTube channel uses upload consent for its own slot", async t => {
+  const primary = status("youtube", { connected: true, state: "connected", configured: true, name: "First channel" });
+  const authURL = "https://accounts.google.com/o/oauth2/v2/auth?state=fixture";
+  let assigned;
+  const requests = environment(t, [primary], async () => Response.json({ authorizationUrl: authURL }));
+  global.window.location.assign = url => { assigned = url; };
+  const h = hooks(); await h.flush();
+  assert.match(h.text, /First channel/);
+  button(h, "Add another YouTube channel").props.onClick(); await h.flush();
+  assert.deepEqual(requests.filter(request => request.method).map(request => [request.url, JSON.parse(request.body)]), [
+    ["/api/channels/youtube", { action: "connect", intent: "upload", slot: "secondary" }],
+  ]);
+  assert.equal(assigned, authURL);
+});
+
+test("second Instagram token and disconnect target only the second connection", async t => {
+  const primary = status("instagram", { connected: true, state: "connected", configured: true, name: "@first", pageId: "12345" });
+  const secondary = status("instagram", { connected: true, state: "connected", configured: true, name: "@second", slot: "secondary", pageId: "67890" });
+  const requests = environment(t, [primary], async (url, options) => {
+    if (options.method === "DELETE") {
+      assert.equal(url, "/api/channels/instagram?slot=secondary");
+      return Response.json({ channels: [primary] });
+    }
+    assert.equal(url, "/api/channels/instagram");
+    assert.deepEqual(JSON.parse(options.body), { action: "instagram-token", accessToken: "second_fixture_token", pageId: "67890", slot: "secondary" });
+    return Response.json({ channels: [primary, secondary] });
+  });
+  const h = hooks(); await h.flush();
+  button(h, "Add another Instagram account").props.onClick(); await h.flush();
+  assert.equal(requests.filter(request => request.method).length, 0);
+  assert.equal(field(h, "Facebook Page ID (optional)").props.value, "", "The second account starts with its own empty Page ID");
+  assert.equal(nodes(h.tree, node => node.type === "input" && node.props.placeholder === "Enter the app secret").length, 0);
+  field(h, "Instagram access token").props.onChange({ target: { value: "second_fixture_token" } }); await h.flush();
+  field(h, "Facebook Page ID (optional)").props.onChange({ target: { value: "67890" } }); await h.flush();
+  nodes(h.tree, node => node.type === "form")[0].props.onSubmit({ preventDefault() {} }); await h.flush();
+  assert.match(h.text, /@first/); assert.match(h.text, /@second/);
+  const secondCard = nodes(h.tree, node => node.props?.["data-channel-card"] === "instagram:secondary")[0];
+  nodes(secondCard, node => node.type === "button" && text(node) === "Disconnect")[0].props.onClick(); await h.flush();
+  assert.match(h.text, /@first/); assert.doesNotMatch(h.text, /@second/);
+  assert.ok(button(h, "Add another Instagram account"));
+});
+
 test("the intended Instagram handle stays separate from verified account identity", async t => {
   environment(t, [status("youtube"), status("instagram")], async () => assert.fail("No connection request"));
   const h = hooks(); await h.flush();

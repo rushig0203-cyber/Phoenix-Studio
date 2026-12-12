@@ -3,8 +3,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { withFileLock } from "./fileLock";
+import { publicationAccountScope } from "./reviewPublicationStore";
 
 export type ChannelPlatform = "youtube" | "instagram" | "facebook";
+export type ChannelSlot = "secondary";
+const secondaryPlatforms = ["youtube", "instagram"] as const;
 export type ChannelLoginType = "youtube" | "facebook" | "instagram";
 export const FACEBOOK_PAGE_GRAPH_VERSION = "v26.0";
 export type ChannelPublishAccess = {
@@ -30,14 +33,14 @@ type Account = {
   instagramAccountId?: string; userAccessToken?: string; pageTasks?: string[];
   grantedScopes?: string[]; permissionsVerifiedAt?: string; publishPermissionError?: string;
 };
-type Pending = { platform: ChannelPlatform; stateHash: string; browserHash: string; expiresAt: number; redirectUri: string; verifier: string; claimed?: boolean; mode?: "token"; intent?: "identity" | "upload" };
-type Vault = { credentials?: Partial<Record<ChannelPlatform, Credentials>>; accounts?: Partial<Record<ChannelPlatform, Account>>; pending?: Pending[]; uploadSessions?: Record<string, string> };
+type Pending = { platform: ChannelPlatform; slot?: ChannelSlot; stateHash: string; browserHash: string; expiresAt: number; redirectUri: string; verifier: string; claimed?: boolean; mode?: "token"; intent?: "identity" | "upload" };
+type Vault = { credentials?: Partial<Record<ChannelPlatform, Credentials>>; accounts?: Partial<Record<ChannelPlatform, Account>>; secondaryAccounts?: Partial<Record<(typeof secondaryPlatforms)[number], Account>>; pending?: Pending[]; uploadSessions?: Record<string, string> };
 export type ChannelStatus = {
-  platform: ChannelPlatform; configured: boolean; connected: boolean;
+  platform: ChannelPlatform; slot?: ChannelSlot; configured: boolean; connected: boolean;
   state: "not_connected" | "connected" | "needs_attention";
   name?: string; profileUrl?: string; verifiedAt?: string; error?: string;
   redirectUri: string; oauthAvailable: boolean; hasClientSecret: boolean; clientId: string;
-  accountId?: string; connectionRevision?: string; loginType?: ChannelLoginType; pageId?: string;
+  accountId?: string; destinationKey?: string; connectionRevision?: string; loginType?: ChannelLoginType; pageId?: string;
   instagramAccountId?: string;
   accessExpiresAt?: string; dataAccessExpiresAt?: string; refreshExpiresAt?: string; accessRenewsAutomatically?: boolean;
   publishReady: boolean; publishReason: string;
@@ -50,6 +53,43 @@ const facebookPublishScopes = ["instagram_basic", "instagram_content_publish", "
 const facebookPagePublishScopes = ["pages_show_list", "pages_read_engagement", "pages_manage_posts"];
 const canCreatePageContent = (tasks?: string[]) => tasks?.some(task => ["CREATE_CONTENT", "PROFILE_PLUS_CREATE_CONTENT"].includes(task)) === true;
 function revision(account: Account) { return account.connectionRevision || hash(`channel-connection:${account.connectedAt}`); }
+
+function accountAt(vault: Vault, platform: ChannelPlatform, slot?: ChannelSlot): Account | undefined {
+  if (!slot) return vault.accounts?.[platform];
+  return platform === "facebook" ? undefined : vault.secondaryAccounts?.[platform];
+}
+
+function saveAccount(vault: Vault, platform: ChannelPlatform, slot?: ChannelSlot, account?: Account) {
+  if (slot) {
+    if (platform === "facebook") throw new Error("Facebook supports one linked Page.");
+    if (account) (vault.secondaryAccounts ??= {})[platform] = account;
+    else if (vault.secondaryAccounts) delete vault.secondaryAccounts[platform];
+  } else {
+    if (account) (vault.accounts ??= {})[platform] = account;
+    else if (vault.accounts) delete vault.accounts[platform];
+  }
+}
+
+function selectedSlot(vault: Vault, platform: ChannelPlatform, expectedRevision?: string): ChannelSlot | undefined {
+  const secondary = accountAt(vault, platform, "secondary");
+  return secondary && expectedRevision === revision(secondary) ? "secondary" : undefined;
+}
+
+function assertDistinctAccount(vault: Vault, platform: ChannelPlatform, slot: ChannelSlot | undefined, identity: Pick<Account, "id" | "name">) {
+  const other = accountAt(vault, platform, slot ? undefined : "secondary");
+  if (other && (other.id === identity.id || (platform === "instagram" && other.name.toLowerCase() === identity.name.toLowerCase()))) {
+    throw new Error("This account is already connected in the other slot. Select a different account or update its existing connection.");
+  }
+}
+
+export function channelOAuthCookie(platform: ChannelPlatform, slot?: ChannelSlot) {
+  return `phoenix-channel-${platform}${slot ? "-secondary" : ""}`;
+}
+
+export function channelOAuthSlot(state: string): ChannelSlot | undefined {
+  return state.startsWith("secondary.") ? "secondary" : undefined;
+}
+
 function actualScopes(value: unknown): string[] {
   const values = typeof value === "string" ? value.split(/[\s,]+/) : Array.isArray(value) ? value : [];
   return [...new Set(values.filter((item): item is string => typeof item === "string" && item.length > 0 && item.length < 200))];
@@ -177,20 +217,21 @@ export function assertLocalChannelRequest(request: Request, mutation = false) {
   if (request.headers.get("sec-fetch-site") === "cross-site" && mutation) throw new Error("Cross-site channel changes are blocked.");
 }
 
-function status(vault: Vault, platform: ChannelPlatform, origin: string): ChannelStatus {
-  const config = credentials(vault, platform), account = vault.accounts?.[platform];
+function status(vault: Vault, platform: ChannelPlatform, origin: string, slot?: ChannelSlot): ChannelStatus {
+  const config = credentials(vault, platform), account = accountAt(vault, platform, slot);
   const expired = account?.expiresAt && account.expiresAt <= Date.now();
   const configured = Boolean(config.clientId && config.clientSecret);
   const capability = publishCapability(platform, account, platform === "youtube" && configured);
   return {
-    platform, configured, clientId: config.clientId,
+    platform, ...(slot ? { slot } : {}), configured, clientId: config.clientId,
     hasClientSecret: Boolean(config.clientSecret), connected: Boolean(account && !account.error && !expired),
     state: !account ? "not_connected" : account.error || expired ? "needs_attention" : "connected",
     name: account?.name, profileUrl: account?.profileUrl, verifiedAt: account?.verifiedAt,
     error: account?.error || (expired && !capability.publishReady ? "Connection expired. Reconnect this channel." : undefined),
     redirectUri: `${origin}/api/channels/${platform}/callback`,
     oauthAvailable: platform === "youtube" || platform === "instagram" && origin.startsWith("https://"),
-    accountId: account?.id, connectionRevision: account ? revision(account) : undefined, pageId: account?.pageId,
+    accountId: account?.id, destinationKey: account ? publicationAccountScope(account.id) : undefined,
+    connectionRevision: account ? revision(account) : undefined, pageId: account?.pageId,
     accessExpiresAt: platform === "facebook" || account?.accessExpiryReported ? publicExpiry(account?.expiresAt) : undefined,
     dataAccessExpiresAt: publicExpiry(account?.dataAccessExpiresAt), refreshExpiresAt: publicExpiry(account?.refreshExpiresAt),
     accessRenewsAutomatically: platform === "youtube" && configured && Boolean(account?.refreshToken) || undefined,
@@ -204,7 +245,10 @@ function publicExpiry(milliseconds?: number) {
 }
 export async function listChannels(origin: string): Promise<ChannelStatus[]> {
   const vault = await readVault();
-  return channelPlatforms.map((platform) => status(vault, platform, origin));
+  return [
+    ...channelPlatforms.map(platform => status(vault, platform, origin)),
+    ...secondaryPlatforms.filter(platform => vault.secondaryAccounts?.[platform]).map(platform => status(vault, platform, origin, "secondary")),
+  ];
 }
 
 /** Read existing verified access only: never renew, authorize, or change a channel. */
@@ -226,9 +270,15 @@ export async function saveChannelCredentials(platform: ChannelPlatform, clientId
     // Pasted Facebook tokens work before an app is configured. Adding that
     // same app's secret for optional metadata lookup must not discard the token.
     // Replacing a previously configured client still requires reconnection.
-    const addingFacebookApp = platform === "instagram" && !old.clientId && vault.accounts?.instagram?.loginType === "facebook";
-    if (old.clientId !== clientId.trim() && !addingFacebookApp && vault.accounts) delete vault.accounts[platform];
-    else if (vault.accounts?.[platform] && (old.clientId !== clientId.trim() || old.clientSecret !== vault.credentials[platform]!.clientSecret)) vault.accounts[platform]!.connectionRevision = crypto.randomUUID();
+    const changedClientId = old.clientId !== clientId.trim();
+    const changedSecret = old.clientSecret !== vault.credentials[platform]!.clientSecret;
+    for (const slot of [undefined, "secondary"] as const) {
+      const account = accountAt(vault, platform, slot);
+      if (!account) continue;
+      const addingFacebookApp = platform === "instagram" && !old.clientId && account.loginType === "facebook";
+      if (changedClientId && !addingFacebookApp) saveAccount(vault, platform, slot);
+      else if (changedClientId || changedSecret) account.connectionRevision = crypto.randomUUID();
+    }
     if (platform === "instagram") {
       delete vault.credentials.facebook;
       if (old.clientId !== clientId.trim() && vault.accounts) delete vault.accounts.facebook;
@@ -418,17 +468,17 @@ async function metaTokenDeadlines(accessToken: string, config: Credentials) {
   } catch { return undefined; } // Missing expiry evidence does not remove a verified connection.
 }
 
-export async function beginChannelOAuth(platform: ChannelPlatform, origin: string, intent: "identity" | "upload" = "identity") {
+export async function beginChannelOAuth(platform: ChannelPlatform, origin: string, intent: "identity" | "upload" = "identity", slot?: ChannelSlot) {
   if (platform === "facebook") throw new Error("Connect the verified linked Facebook Page with a Facebook User token. Personal-profile OAuth publishing is not supported.");
   return withVault(async (vault) => {
     const config = credentials(vault, platform);
     if (!config.clientId || !config.clientSecret) throw new Error("Set up this platform's app credentials first.");
     if (platform === "instagram" && intent === "upload") throw new Error("Local Instagram uploads require a publishing-capable Facebook Login token. Direct Instagram Login currently verifies identity only.");
     if (platform === "instagram" && !origin.startsWith("https://")) throw new Error("Instagram OAuth needs HTTPS. On this local site, connect using the Instagram access-token option instead.");
-    const state = crypto.randomBytes(32).toString("base64url"), browser = crypto.randomBytes(32).toString("base64url"), verifier = crypto.randomBytes(32).toString("base64url");
+    const state = (slot ? "secondary." : "") + crypto.randomBytes(32).toString("base64url"), browser = crypto.randomBytes(32).toString("base64url"), verifier = crypto.randomBytes(32).toString("base64url");
     const redirectUri = `${origin}/api/channels/${platform}/callback`;
-    vault.pending = (vault.pending || []).filter((item) => item.expiresAt > Date.now() && item.platform !== platform);
-    vault.pending.push({ platform, stateHash: hash(state), browserHash: hash(browser), expiresAt: Date.now() + 10 * 60_000, redirectUri, verifier, intent });
+    vault.pending = (vault.pending || []).filter(item => item.expiresAt > Date.now() && (item.platform !== platform || item.slot !== slot));
+    vault.pending.push({ platform, slot, stateHash: hash(state), browserHash: hash(browser), expiresAt: Date.now() + 10 * 60_000, redirectUri, verifier, intent });
     await writeVault(vault);
     const url = new URL(platform === "youtube" ? "https://accounts.google.com/o/oauth2/v2/auth" : "https://www.instagram.com/oauth/authorize");
     Object.entries({ client_id: config.clientId, redirect_uri: redirectUri, response_type: "code", state,
@@ -442,7 +492,7 @@ export async function beginChannelOAuth(platform: ChannelPlatform, origin: strin
 export async function finishChannelOAuth(platform: ChannelPlatform, origin: string, state: string, browser: string, code: string) {
   if (platform === "facebook") throw new Error("Facebook Page connections use the verified linked-Page token flow. Start that connection again.");
   const pending = await withVault(async (vault) => {
-    const match = vault.pending?.find((item) => item.platform === platform && item.mode !== "token" && !item.claimed && item.stateHash === hash(state) && item.browserHash === hash(browser) && item.expiresAt > Date.now() && item.redirectUri === `${origin}/api/channels/${platform}/callback`);
+    const match = vault.pending?.find((item) => item.platform === platform && item.slot === channelOAuthSlot(state) && item.mode !== "token" && !item.claimed && item.stateHash === hash(state) && item.browserHash === hash(browser) && item.expiresAt > Date.now() && item.redirectUri === `${origin}/api/channels/${platform}/callback`);
     if (!state || !browser || !match) throw new Error("The connection request expired or belongs to a different browser. Start Connect again.");
     // Claim once before contacting the provider, but keep the marker so that a
     // later Disconnect, new Connect or app-credential change cancels this flow.
@@ -459,27 +509,28 @@ export async function finishChannelOAuth(platform: ChannelPlatform, origin: stri
   const identity = await profile(platform, data.access_token);
   const permissions: PublishingPermissions = identity.loginType === "facebook" ? await facebookPublishingPermissions(data.access_token) : {};
   await withVault(async (vault) => {
-    const current = vault.pending?.find((item) => item.platform === platform && item.claimed && item.stateHash === pending.stateHash && item.browserHash === pending.browserHash && item.expiresAt > Date.now());
+    const current = vault.pending?.find((item) => item.platform === platform && item.slot === pending.slot && item.claimed && item.stateHash === pending.stateHash && item.browserHash === pending.browserHash && item.expiresAt > Date.now());
     const config = credentials(vault, platform);
     if (!current || config.clientId !== pending.config.clientId || config.clientSecret !== pending.config.clientSecret) throw new Error("This connection request was cancelled or replaced. Start Connect again if you still want to connect.");
     vault.pending = vault.pending?.filter((item) => item !== current);
     const now = new Date().toISOString();
     const accessExpiry = reportedTokenExpiry(data.expires_in, issuedAt, 366 * 86400);
-    vault.accounts = { ...vault.accounts, [platform]: { ...identity, ...permissions, accessToken: data.access_token, refreshToken: data.refresh_token,
+    assertDistinctAccount(vault, platform, pending.slot, identity);
+    saveAccount(vault, platform, pending.slot, { ...identity, ...permissions, accessToken: data.access_token, refreshToken: data.refresh_token,
       expiresAt: accessExpiry ?? issuedAt + 3600_000, accessExpiryReported: Boolean(accessExpiry),
       refreshExpiresAt: platform === "youtube" && data.refresh_token ? reportedTokenExpiry(data.refresh_token_expires_in, issuedAt) : undefined,
       connectedAt: now, verifiedAt: now, connectionRevision: crypto.randomUUID(),
-      grantedScopes: identity.loginType === "facebook" ? permissions.grantedScopes : actualScopes(data.scope ?? data.permissions) } };
+      grantedScopes: identity.loginType === "facebook" ? permissions.grantedScopes : actualScopes(data.scope ?? data.permissions) });
     await writeVault(vault);
   });
 }
 
-export async function connectInstagramToken(accessToken: string, pageIdHint?: string) {
+export async function connectInstagramToken(accessToken: string, pageIdHint?: string, slot?: ChannelSlot) {
   accessToken = normalizeInstagramToken(accessToken);
   const pageId = normalizeInstagramPageId(pageIdHint);
-  const attempt: Pending = { platform: "instagram", mode: "token", stateHash: hash(crypto.randomUUID()), browserHash: "", expiresAt: Date.now() + 90_000, redirectUri: "", verifier: "", claimed: true };
+  const attempt: Pending = { platform: "instagram", slot, mode: "token", stateHash: hash(crypto.randomUUID()), browserHash: "", expiresAt: Date.now() + 90_000, redirectUri: "", verifier: "", claimed: true };
   const config = await withVault(async (vault) => {
-    vault.pending = (vault.pending || []).filter((item) => item.platform !== "instagram" && item.expiresAt > Date.now());
+    vault.pending = (vault.pending || []).filter((item) => (item.platform !== "instagram" || item.slot !== slot) && item.expiresAt > Date.now());
     vault.pending.push(attempt);
     await writeVault(vault);
     return credentials(vault, "instagram");
@@ -489,15 +540,16 @@ export async function connectInstagramToken(accessToken: string, pageIdHint?: st
     const [permissions, deadlines]: [PublishingPermissions, Awaited<ReturnType<typeof metaTokenDeadlines>>] = identity.loginType === "facebook"
       ? await Promise.all([facebookPublishingPermissions(accessToken), metaTokenDeadlines(accessToken, config)]) : [{}, undefined];
     await withVault(async (vault) => {
-      const current = vault.pending?.find((item) => item.platform === "instagram" && item.mode === "token" && item.stateHash === attempt.stateHash && item.expiresAt > Date.now());
+      const current = vault.pending?.find((item) => item.platform === "instagram" && item.slot === slot && item.mode === "token" && item.stateHash === attempt.stateHash && item.expiresAt > Date.now());
       if (!current) throw new Error("This connection request was cancelled or replaced. Verify the token again if you still want to connect.");
       const saved = credentials(vault, "instagram");
       const verifiedDeadlines = saved.clientId === config.clientId && saved.clientSecret === config.clientSecret ? deadlines : undefined;
       vault.pending = vault.pending?.filter((item) => item !== current);
       const now = new Date().toISOString();
-      vault.accounts = { ...vault.accounts, instagram: { ...identity, ...permissions, accessToken, expiresAt: verifiedDeadlines?.access,
+      assertDistinctAccount(vault, "instagram", slot, identity);
+      saveAccount(vault, "instagram", slot, { ...identity, ...permissions, accessToken, expiresAt: verifiedDeadlines?.access,
         accessExpiryReported: Boolean(verifiedDeadlines?.access), dataAccessExpiresAt: verifiedDeadlines?.data,
-        connectedAt: now, verifiedAt: now, connectionRevision: crypto.randomUUID() } };
+        connectedAt: now, verifiedAt: now, connectionRevision: crypto.randomUUID() });
       await writeVault(vault);
     });
   } catch (error) {
@@ -620,9 +672,9 @@ async function renewedYouTubeAccount(account: Account, config: Credentials): Pro
     grantedScopes: data.scope === undefined ? account.grantedScopes : actualScopes(data.scope) };
 }
 
-export async function verifyChannel(platform: ChannelPlatform) {
+export async function verifyChannel(platform: ChannelPlatform, slot?: ChannelSlot) {
   const vault = await readVault();
-  let account = vault.accounts?.[platform];
+  let account = accountAt(vault, platform, slot);
   if (!account) throw new Error("Connect this channel first.");
   const original = account, config = credentials(vault, platform);
   try {
@@ -647,16 +699,17 @@ export async function verifyChannel(platform: ChannelPlatform) {
       error: undefined, verifiedAt: new Date().toISOString() };
     await withVault(async (latest) => {
       // A completed network check must never resurrect a disconnected account.
-      const current = latest.accounts?.[platform], currentConfig = credentials(latest, platform);
+      const current = accountAt(latest, platform, slot), currentConfig = credentials(latest, platform);
       if (!current || revision(current) !== revision(original) || current.accessToken !== original.accessToken || currentConfig.clientId !== config.clientId || currentConfig.clientSecret !== config.clientSecret) return;
-      latest.accounts![platform] = checked;
+      assertDistinctAccount(latest, platform, slot, checked);
+      saveAccount(latest, platform, slot, checked);
       await writeVault(latest);
     });
   } catch (error) {
     await withVault(async (latest) => {
-      const current = latest.accounts?.[platform];
+      const current = accountAt(latest, platform, slot);
       if (!current || revision(current) !== revision(original) || current.accessToken !== original.accessToken) return;
-      latest.accounts![platform] = { ...current, error: channelError(error) };
+      saveAccount(latest, platform, slot, { ...current, error: channelError(error) });
       await writeVault(latest);
     });
     throw error;
@@ -683,9 +736,10 @@ export async function getYouTubePerformanceAccess(renew = false) {
 
 /** Server-only credential access, invoked by an explicitly approved upload. */
 export async function getChannelPublishAccess(platform: ChannelPlatform, expectedRevision?: string): Promise<ChannelPublishAccess> {
-  const vault = await readVault(), original = vault.accounts?.[platform];
+  const vault = await readVault(), slot = selectedSlot(vault, platform, expectedRevision);
+  const original = accountAt(vault, platform, slot);
+  if (expectedRevision && (!original || revision(original) !== expectedRevision)) throw new Error("The connected account changed. Review the upload destination again.");
   if (!original) throw new Error("Connect this channel before uploading.");
-  if (expectedRevision && revision(original) !== expectedRevision) throw new Error("The connected account changed. Review the upload destination again.");
   const capability = publishCapability(platform, original, true);
   if (!capability.publishReady) throw new Error(capability.publishReason);
   let account = original;
@@ -695,20 +749,20 @@ export async function getChannelPublishAccess(platform: ChannelPlatform, expecte
     try { renewed = await renewedYouTubeAccount(original, config); }
     catch (error) {
       if (error instanceof ProviderRequestError && ["authorization", "configuration"].includes(error.kind)) await withVault(async latest => {
-        const current = latest.accounts?.youtube, currentConfig = credentials(latest, "youtube");
+        const current = accountAt(latest, "youtube", slot), currentConfig = credentials(latest, "youtube");
         if (!current || revision(current) !== revision(original) || current.accessToken !== original.accessToken
             || currentConfig.clientId !== config.clientId || currentConfig.clientSecret !== config.clientSecret) return;
-        latest.accounts!.youtube = { ...current, error: channelError(error) }; await writeVault(latest);
+        saveAccount(latest, "youtube", slot, { ...current, error: channelError(error) }); await writeVault(latest);
       });
       throw error;
     }
     if (renewed !== original) {
       account = await withVault(async (latest) => {
-        const current = latest.accounts?.[platform], currentConfig = credentials(latest, platform);
+        const current = accountAt(latest, platform, slot), currentConfig = credentials(latest, platform);
         if (!current || revision(current) !== revision(original) || current.id !== original.id || currentConfig.clientId !== config.clientId || currentConfig.clientSecret !== config.clientSecret) throw new Error("The connection changed while renewing access. Review the upload destination again.");
         if (current.accessToken !== original.accessToken) return current;
         if (current.error) throw new Error("This connection failed another check while renewing access. Check or reconnect before uploading.");
-        latest.accounts![platform] = renewed;
+        saveAccount(latest, platform, slot, renewed);
         await writeVault(latest);
         return renewed;
       });
@@ -723,7 +777,8 @@ export async function getChannelPublishAccess(platform: ChannelPlatform, expecte
 
 /** No provider request: approvals cannot survive disconnect/replacement. */
 export async function assertChannelPublishAccessCurrent(access: ChannelPublishAccess): Promise<void> {
-  const current = (await readVault()).accounts?.[access.platform];
+  const vault = await readVault();
+  const current = accountAt(vault, access.platform, selectedSlot(vault, access.platform, access.connectionRevision));
   if (!current || current.id !== access.accountId || revision(current) !== access.connectionRevision || current.loginType !== access.loginType || current.accessToken !== access.accessToken) throw new Error("The connected account changed or disconnected. Review the upload destination again.");
   const capability = publishCapability(access.platform, current);
   if (!capability.publishReady) throw new Error(capability.publishReason);
@@ -747,7 +802,8 @@ export async function getInstagramPerformanceAccess(): Promise<InstagramPerforma
 /** Private server-only HMAC for explicit optional location lookup; never return it through an API. */
 export async function getInstagramLocationAppSecretProof(access: ChannelPublishAccess): Promise<string | null> {
   if (access.platform !== "instagram" || access.loginType !== "facebook") throw new Error("Instagram locations need the connected Facebook Login account.");
-  const vault = await readVault(), current = vault.accounts?.instagram;
+  const vault = await readVault();
+  const current = accountAt(vault, "instagram", selectedSlot(vault, "instagram", access.connectionRevision));
   if (!current || current.id !== access.accountId || revision(current) !== access.connectionRevision || current.loginType !== access.loginType
       || current.accessToken !== access.accessToken || !publishCapability("instagram", current).publishReady) {
     throw new Error("The connected Instagram account changed or disconnected.");
@@ -827,10 +883,10 @@ export async function saveChannelUploadSession(jobId: string, url: string | null
   });
 }
 
-export async function disconnectChannel(platform: ChannelPlatform) {
+export async function disconnectChannel(platform: ChannelPlatform, slot?: ChannelSlot) {
   await withVault(async (vault) => {
-    if (vault.accounts) delete vault.accounts[platform];
-    vault.pending = vault.pending?.filter((item) => item.platform !== platform);
+    saveAccount(vault, platform, slot);
+    vault.pending = vault.pending?.filter(item => item.platform !== platform || item.slot !== slot);
     await writeVault(vault);
   });
 }

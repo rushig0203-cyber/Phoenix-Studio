@@ -48,8 +48,8 @@ type PublishPanelRequest = { platform: ChannelPlatform; mode: "reel" | "story" }
 type Destination = ChannelPlatform | "story" | "rumble";
 const statusLabel = { QUEUED: "Queued", UPLOADING: "Uploading", PROCESSING: "Processing", COMPLETE: "Done", FAILED: "Failed", NEEDS_CHECK: "Needs check" } as const;
 
-function PlatformProgress({ destination, label, job, selected, busy, locked, onClick }: {
-  destination: Destination; label: string; job?: ReviewPublishJob; selected: boolean; busy?: boolean; locked?: boolean; onClick: () => void;
+function PlatformProgress({ destination, label, job, multiple, selected, busy, locked, onClick }: {
+  destination: Destination; label: string; job?: ReviewPublishJob; multiple?: boolean; selected: boolean; busy?: boolean; locked?: boolean; onClick: () => void;
 }) {
   const measured = job?.status === "UPLOADING" && Number.isFinite(job.totalBytes) && job.totalBytes > 0 && Number.isFinite(job.bytesUploaded);
   const percent = measured ? Math.floor(Math.min(100, Math.max(0, 100 * job.bytesUploaded / job.totalBytes))) : undefined;
@@ -58,7 +58,8 @@ function PlatformProgress({ destination, label, job, selected, busy, locked, onC
   const status = state && percent !== undefined ? `${state} · ${percent}%` : state;
   const shortStatus = percent !== undefined ? `${percent}%`
     : state === "Processing" ? "Working" : state === "Needs check" ? "Check" : state;
-  return <button type="button" data-posting-platform={destination} aria-label={label} aria-description={status} aria-pressed={selected} disabled={busy || locked} onClick={onClick}
+  const describedStatus = multiple && !busy && job ? `${job.accountName} · ${status}` : status;
+  return <button type="button" data-posting-platform={destination} aria-label={label} aria-description={describedStatus} title={multiple ? describedStatus : undefined} aria-pressed={selected} disabled={busy || locked} onClick={onClick}
     className="posting-platform inline-flex min-h-11 w-11 flex-col items-center justify-center gap-0.5 rounded-full border py-1 text-xs sm:w-auto sm:flex-row sm:gap-2 sm:px-2 sm:text-left">
     <span aria-hidden="true" className="posting-ring grid size-8 shrink-0 place-items-center rounded-full"
       style={ring === undefined ? undefined : { background: `conic-gradient(var(--posting-color) ${ring}%, var(--border) 0)` }}>
@@ -78,6 +79,24 @@ function PlatformProgress({ destination, label, job, selected, busy, locked, onC
 function instagramStoryJob(jobs: ReviewPublishJob[]) {
   return jobs.find(job => job.platform === "instagram" && job.kind === "story")
     || jobs.find(job => job.platform === "instagram" && job.companionStory)?.companionStory;
+}
+
+const accountKey = (channel: ChannelStatus) => channel.accountId || channel.connectionRevision || channel.slot || "primary";
+const accountLabel = (channel: ChannelStatus, platformName: string) =>
+  `${channel.name || platformName} · ${channel.slot === "secondary" ? "second channel" : "primary channel"}`;
+const jobsForAccount = (jobs: ReviewPublishJob[], channel: ChannelStatus) => jobs.filter(job =>
+  job.platform === channel.platform && (job.destinationKey ? job.destinationKey === channel.destinationKey
+    : job.accountId ? job.accountId === channel.accountId : channel.slot !== "secondary"));
+const connectedAccounts = (channels: ChannelStatus[], platform: ChannelPlatform | null) =>
+  channels.filter(item => item.platform === platform && (item.accountId || item.connected || item.publishReady));
+
+function destinationProgress(jobs: ReviewPublishJob[], platform: ChannelPlatform, story = false) {
+  const matching = story
+    ? [...new Map(jobs.filter(item => item.platform === "instagram")
+      .flatMap(item => item.kind === "story" ? [item] : item.companionStory ? [item.companionStory] : [])
+      .map(item => [item.id, item])).values()]
+    : jobs.filter(item => item.platform === platform && !item.kind);
+  return { job: matching.find(item => ["QUEUED", "UPLOADING", "PROCESSING"].includes(item.status)) || matching[0], multiple: matching.length > 1 };
 }
 
 /** Opening/checking these panels never uploads. The final Post action does. */
@@ -129,8 +148,8 @@ export default function ReviewPublishActions({ file, finalReview = false }: { fi
     // A read started before this approval must not erase the accepted request.
     committedRead.current = ++jobRead.current;
     setJobs(current => job.kind === "story" && !job.standaloneStory
-      ? current.map(item => item.platform === "instagram" && !item.kind ? { ...item, companionStory: job } : item)
-      : [...current.filter(item => item.id !== job.id && !(item.platform === job.platform && item.kind === job.kind))
+      ? current.map(item => item.platform === "instagram" && !item.kind && item.accountId === job.accountId ? { ...item, companionStory: job } : item)
+      : [...current.filter(item => item.id !== job.id && !(item.platform === job.platform && item.kind === job.kind && item.accountId === job.accountId))
         .map(item => job.standaloneStory && item.companionStory?.id === job.id
           ? { ...item, companionStory: undefined, companionStoryApproved: undefined, companionStoryDetached: true } : item), job]);
   }
@@ -239,10 +258,10 @@ export default function ReviewPublishActions({ file, finalReview = false }: { fi
       {chooserOpen && <>
       <div className="flex items-center justify-between gap-2"><h5 className="font-semibold">Post video</h5>{!finalReview && <button type="button" className={button} onClick={close} disabled={postingBusy}>Close</button>}</div>
       <div role="group" data-posting-status-strip className="sticky top-0 z-10 flex flex-wrap gap-1.5 bg-card py-2 sm:gap-2" aria-label="Choose a platform">
-        <PlatformProgress destination="youtube" label={finalReview ? "YouTube" : "Upload to YouTube"} selected={selected === "youtube"} busy={youtubeBusy} job={jobs.find(job => job.platform === "youtube")} onClick={() => open("youtube")} />
-        <PlatformProgress destination="instagram" label={finalReview ? "Instagram" : "Post to Instagram"} selected={selected === "instagram"} busy={instagramBusy && instagram?.mode === "reel"} locked={instagramBusy} job={jobs.find(job => job.platform === "instagram" && !job.kind)} onClick={() => open("instagram")} />
+        <PlatformProgress destination="youtube" label={finalReview ? "YouTube" : "Upload to YouTube"} selected={selected === "youtube"} busy={youtubeBusy} {...destinationProgress(jobs, "youtube")} onClick={() => open("youtube")} />
+        <PlatformProgress destination="instagram" label={finalReview ? "Instagram" : "Post to Instagram"} selected={selected === "instagram"} busy={instagramBusy && instagram?.mode === "reel"} locked={instagramBusy} {...destinationProgress(jobs, "instagram")} onClick={() => open("instagram")} />
         <PlatformProgress destination="facebook" label={finalReview ? "Facebook Page" : "Post to Facebook Page"} selected={selected === "facebook"} busy={facebookBusy} job={jobs.find(job => job.platform === "facebook")} onClick={() => open("facebook")} />
-        <PlatformProgress destination="story" label={finalReview ? "Story only" : "Post Story only"} selected={selected === "story"} busy={instagramBusy && instagram?.mode === "story"} locked={instagramBusy} job={instagramStoryJob(jobs)} onClick={() => open("instagram", "story")} />
+        <PlatformProgress destination="story" label={finalReview ? "Story only" : "Post Story only"} selected={selected === "story"} busy={instagramBusy && instagram?.mode === "story"} locked={instagramBusy} {...destinationProgress(jobs, "instagram", true)} onClick={() => open("instagram", "story")} />
         <PlatformProgress destination="rumble" label={finalReview ? "Rumble · assisted" : "Rumble upload"} selected={rumbleOpen} locked={rumbleBusy} onClick={() => { setRumbleOpen(true); void prepareRumble(); }} />
       </div>
       {(progressError || sharedProgress?.error) && <p role="status" className="text-xs">{progressError || sharedProgress?.error}</p>}
@@ -288,6 +307,7 @@ function ReviewPublishPlatformPanel({ file, request, visible, jobs, readJobs, on
   const [platform, setPlatform] = useState<ChannelPlatform | null>(null);
   const [instagramMode, setInstagramMode] = useState<"reel" | "story">("reel");
   const [channels, setChannels] = useState<ChannelStatus[]>([]);
+  const [selectedAccountKey, setSelectedAccountKey] = useState("");
   const [loading, setLoading] = useState(false);
   const [busy, setBusyState] = useState(false);
   function setBusy(value: boolean) { setBusyState(value); onBusyChange(value); }
@@ -339,8 +359,8 @@ function ReviewPublishPlatformPanel({ file, request, visible, jobs, readJobs, on
 
   useEffect(() => { void open(request.platform, request.mode); }, [request]);
 
-  async function open(next: ChannelPlatform, mode: "reel" | "story" = "reel") {
-    if (busy) return;
+  async function open(next: ChannelPlatform, mode: "reel" | "story" = "reel", requestedAccount = selectedAccountKey) {
+    if (inFlight.current) return;
     const version = ++epoch.current;
     setViewEpoch(version);
     controller.current?.abort();
@@ -352,6 +372,7 @@ function ReviewPublishPlatformPanel({ file, request, visible, jobs, readJobs, on
     setTitle(file.title.slice(0, 100)); setCaption(reviewPostingText(file, next));
     setMadeForKids(file.audience.startsWith("kids"));
     setStoryCapability(null); setBusinessConfirmed(false);
+    if (requestedAccount !== selectedAccountKey) setIncludeStory(false);
     try {
       const [currentChannels, savedJobs] = await Promise.all([
         fetch("/api/channels", { cache: "no-store", signal: AbortSignal.any([abort.signal, AbortSignal.timeout(15000)]) })
@@ -363,15 +384,19 @@ function ReviewPublishPlatformPanel({ file, request, visible, jobs, readJobs, on
         readJobs(abort.signal),
       ]);
       if (epoch.current !== version || abort.signal.aborted) return;
+      const options = connectedAccounts(currentChannels, next);
+      const destination = requestedAccount ? options.find(option => accountKey(option) === requestedAccount)
+        : options.find(option => option.slot !== "secondary") || options[0];
+      const accountJobs = destination ? jobsForAccount(savedJobs, destination) : [];
+      setSelectedAccountKey(destination ? accountKey(destination) : requestedAccount);
       setChannels(currentChannels); setSetupChecked(true); setLoading(false);
-      const rejected = next === "instagram" && mode === "reel" && savedJobs.find(job => job.platform === "instagram" && job.canRevise === true && typeof job.caption === "string");
+      const rejected = next === "instagram" && mode === "reel" && accountJobs.find(job => !job.kind && job.canRevise === true && typeof job.caption === "string");
       if (rejected) { setCaption(rejected.caption!); setConfirmed(false); }
-      const destination = currentChannels.find(item => item.platform === "instagram");
-      const newInstagramPost = next === "instagram" && mode === "reel" && destination?.publishReady && destination.connectionRevision && !savedJobs.some(item => item.platform === "instagram" && !item.kind);
-      if (next === "instagram" && mode === "story" && destination?.publishReady && destination.connectionRevision) {
+      const readyInstagram = next === "instagram" && destination?.publishReady && destination.connectionRevision;
+      if (readyInstagram && destination && mode === "story") {
         await loadStoryCapability(destination, version, abort);
       }
-      if (newInstagramPost && destination) {
+      if (readyInstagram && destination && mode === "reel" && !accountJobs.some(item => !item.kind)) {
         // Independent read-only checks start together. Eligible video-based
         // music and saved posting defaults still need final posting approval.
         await Promise.all([
@@ -422,7 +447,7 @@ function ReviewPublishPlatformPanel({ file, request, visible, jobs, readJobs, on
     setLocationQuery(query); setLocations([]); setSelectedLocation(null); setLocationError(""); setPostingDefaultsReason(""); setLocationBusy(false); setConfirmed(false);
   }
   async function searchLocations() {
-    const destination = channels.find(item => item.platform === "instagram");
+    const destination = channel;
     const query = locationQuery.trim();
     if (platform !== "instagram" || busy || locationBusy || !setupChecked || !destination?.publishReady || !destination.connectionRevision) return;
     if (!query || query.length > 100 || (query.length < 2 && !/^\d+$/.test(query))) {
@@ -507,10 +532,10 @@ function ReviewPublishPlatformPanel({ file, request, visible, jobs, readJobs, on
     if (!platform || inFlight.current || (!finalPost && !confirmed) || epoch.current !== viewEpoch || latestVideoRevision.current !== videoRevision || !setupChecked || (!createStory && platform === "instagram" && (locationBusy || audioBusy || (!job && (postingDefaultsBusy || !instagramAudioReady))))) return;
     if (createStory && storyCapability?.ready !== true) return;
     if (makeStandalone && (!createStory || !job?.canMakeStandalone)) return;
-    const channel = channels.find(item => item.platform === platform);
-    if ((!job || revise || makeStandalone) && (!channel?.publishReady || !postingDownload(file, platform))) {
+    if ((!job || revise || makeStandalone) && (!channel?.publishReady || !channel.connectionRevision || !postingDownload(file, platform))) {
       setError("Connect this account with uploading permission before submitting."); return;
     }
+    if (job && accountOptions.length && (!channel || !jobsForAccount([job], channel).length)) return;
     if (revise && (!job?.canRevise || job.platform !== "instagram" || platform !== "instagram" || typeof job.caption !== "string")) return;
     if ((!job || revise) && !createStory && platform === "instagram" && captionHashtags(caption).length > INSTAGRAM_HASHTAG_LIMIT) {
       setError("Instagram allows at most five hashtags per Reel. Remove extra hashtags before posting; your caption has not been changed."); return;
@@ -555,7 +580,7 @@ function ReviewPublishPlatformPanel({ file, request, visible, jobs, readJobs, on
   }
 
   async function enableStories() {
-    const destination = channels.find(item => item.platform === "instagram");
+    const destination = channel;
     if (!businessConfirmed || !destination?.publishReady || inFlight.current) return;
     inFlight.current = true; setBusy(true); setError(""); setConfirmed(false);
     const version = epoch.current;
@@ -569,18 +594,23 @@ function ReviewPublishPlatformPanel({ file, request, visible, jobs, readJobs, on
     finally { inFlight.current = false; setBusy(false); }
   }
 
-  const channel = channels.find(item => item.platform === platform);
-  const savedStory = instagramStoryJob(jobs);
+  const accountOptions = connectedAccounts(channels, platform);
+  const channel = accountOptions.find(item => accountKey(item) === selectedAccountKey)
+    || (!accountOptions.length ? channels.find(item => item.platform === platform) : undefined);
+  const accountJobs = accountOptions.length
+    ? channel ? jobsForAccount(jobs, channel) : []
+    : jobs.filter(item => item.platform === platform);
+  const savedStory = instagramStoryJob(accountJobs);
   const addStory = includeStory && !savedStory && storyCapability?.ready === true;
   const storyOnly = platform === "instagram" && instagramMode === "story";
-  const platformJobs = storyOnly ? savedStory ? [savedStory] : [] : jobs.filter(item => item.platform === platform && !item.kind);
+  const platformJobs = storyOnly ? savedStory ? [savedStory] : [] : accountJobs.filter(item => !item.kind);
   const existing = platformJobs.length > 0;
   const name = platform === "youtube" ? "YouTube" : platform === "facebook" ? "Facebook Page" : "Instagram";
   const output = platform ? postingDownload(file, platform) : null;
   const metadata = output ? file.outputs[output.target] : null;
   const instagramTags = platform === "instagram" ? captionHashtags(caption).length : 0;
   const youtubeTextIssue = platform === "youtube" ? youtubePostingTextIssue(title.trim(), caption.trim()) : undefined;
-  const publishReady = setupChecked && channel?.publishReady;
+  const publishReady = setupChecked && channel?.publishReady && Boolean(channel.connectionRevision);
   const locationSuggestions = instagramLocationSuggestions(file);
   const savedAudioAvailable = ["natural-audio-preserved", "local-music-replaced"].includes(file.quality.audio);
   const instagramAudioReady = !footageMusic(file) || (audioCheckedRevision === videoRevision && Boolean(selectedAudio || savedAudioAvailable));
@@ -598,7 +628,21 @@ function ReviewPublishPlatformPanel({ file, request, visible, jobs, readJobs, on
   return platform ? <section data-posting-destination hidden={!visible} aria-label={`${name} upload confirmation`} className="space-y-3 border-t border-[#bdc7a5] py-3">
       <h6 className="font-semibold">{name}{storyOnly ? " · Story only" : ""}</h6>
       {loading ? <StudioActivity label="Checking account and saved video…" /> : <>
-        {(!existing || !publishReady) && <p className="text-xs">Destination: {channel?.name || "No connected account"}.{publishReady ? !channel?.connected && ` ${channel?.publishReason}` : ` ${!setupChecked ? "Uploading setup could not be verified. Check status before posting." : channel?.publishReason || "Connect this account in Settings."}`}</p>}
+        {(accountOptions.length > 1 || (accountOptions.length === 1 && !channel)) && <label className="block text-xs">Posting account
+          <select className={input} value={channel ? accountKey(channel) : ""} disabled={busy}
+            onChange={event => { if (event.target.value) void open(platform, instagramMode, event.target.value); }}>
+            {!channel && <option value="" disabled>Choose a connected account</option>}
+            {accountOptions.map(account => {
+              const saved = jobsForAccount(jobs, account);
+              const savedJob = storyOnly ? instagramStoryJob(saved) : saved.find(job => !job.kind);
+              return <option key={accountKey(account)} value={accountKey(account)}>
+                {accountLabel(account, name)}{savedJob ? ` · ${statusLabel[savedJob.status]}` : ""}
+              </option>;
+            })}
+          </select>
+        </label>}
+        {(!existing || !publishReady) && <p className="text-xs">Destination: {channel && accountOptions.length > 1
+          ? accountLabel(channel, name) : channel?.name || "No connected account"}.{publishReady ? !channel?.connected && ` ${channel?.publishReason}` : ` ${!setupChecked ? "Uploading setup could not be verified. Check status before posting." : channel?.publishReason || "Connect this account in Settings."}`}</p>}
         {!publishReady && <a className={`${button} underline`} href="/dashboard#settings">Open channel setup</a>}
         {!existing && metadata && <p className="text-xs">{metadata.width} × {metadata.height} · {Math.round(metadata.duration)} seconds</p>}
         {output && output.target !== (platform === "facebook" ? "instagram" : platform) && <p className="text-xs">This video only has another platform’s render. Check its framing in the preview before posting.</p>}

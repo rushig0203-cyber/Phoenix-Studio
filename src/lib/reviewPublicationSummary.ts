@@ -1,8 +1,8 @@
 import fs from "node:fs/promises";
-import path from "node:path";
 import { outputPath, type ReviewFile } from "./reviewFiles";
 import type { ChannelPlatform } from "./channelConnections";
 import { facebookReelPermalink } from "./posting";
+import { publicationAccountScope, publicationEntry, publicationJobPath, publicationStoreRoot } from "./reviewPublicationStore";
 
 type ConfirmedPublication = { platform: ChannelPlatform; remoteId: string; remoteUrl?: string; postedAt?: string };
 export type ReviewPublicationSummary = {
@@ -17,7 +17,8 @@ export type ReviewPublicationSummary = {
 const recordLimit = 64 * 1024;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const statuses = new Set(["QUEUED", "UPLOADING", "PROCESSING", "COMPLETE", "FAILED", "NEEDS_CHECK"]);
-const storeRoot = () => process.env.PHOENIX_PUBLISH_STORAGE || path.join(process.cwd(), "storage", "private", "review-publications");
+const platforms = ["instagram", "youtube", "facebook"] as const;
+type ScopedRecords = Map<string, Partial<Record<ChannelPlatform, string[]>>>;
 
 function publicUrl(value: unknown, platform: ChannelPlatform, remoteId: string) {
   if (platform === "facebook") return facebookReelPermalink(value, remoteId);
@@ -34,8 +35,8 @@ function publicUrl(value: unknown, platform: ChannelPlatform, remoteId: string) 
   } catch { return undefined; }
 }
 
-async function readParentRecord(reviewId: string, platform: ChannelPlatform) {
-  const filename = path.join(storeRoot(), `${reviewId}-${platform}.json`);
+async function readParentRecord(reviewId: string, platform: ChannelPlatform, scope?: string) {
+  const filename = publicationJobPath(reviewId, platform, undefined, scope);
   const info = await fs.lstat(filename);
   if (!info.isFile() || info.isSymbolicLink() || info.size < 1 || info.size > recordLimit) throw new Error("Unreadable publication record");
   const handle = await fs.open(filename, "r");
@@ -58,14 +59,32 @@ async function readParentRecord(reviewId: string, platform: ChannelPlatform) {
   } finally { await handle.close(); }
 }
 
-/** Read-only, bounded, local status decoration. It cannot start or retry uploads. */
-export async function reviewPublicationSummary(reviewId: string): Promise<ReviewPublicationSummary> {
-  const result: ReviewPublicationSummary = { status: "GENERATED", postedTo: [] };
+async function findScopedRecords(reviewIds: Set<string>) {
+  const records: ScopedRecords = new Map();
+  try {
+    for await (const file of await fs.opendir(publicationStoreRoot())) {
+      const entry = publicationEntry(file.name);
+      if (!entry?.scope || entry.kind || !reviewIds.has(entry.reviewId)) continue;
+      const review = records.get(entry.reviewId) || {};
+      (review[entry.platform] ||= []).push(entry.scope);
+      records.set(entry.reviewId, review);
+    }
+    return { records, inspectionIssue: false };
+  } catch (error) {
+    return { records, inspectionIssue: (error as NodeJS.ErrnoException).code !== "ENOENT" };
+  }
+}
+
+async function summarize(reviewId: string, scoped?: ScopedRecords, inspectionIssue = false): Promise<ReviewPublicationSummary> {
+  const result: ReviewPublicationSummary = { status: "GENERATED", postedTo: [], ...(inspectionIssue ? { inspectionIssue: true } : {}) };
   if (!uuid.test(reviewId)) return { ...result, inspectionIssue: true };
-  for (const platform of ["instagram", "youtube", "facebook"] as const) {
+  const byPlatform = scoped?.get(reviewId);
+  const destinations = platforms.flatMap(platform => [undefined, ...(byPlatform?.[platform] || []).sort()].map(scope => ({ platform, scope })));
+  for (const { platform, scope } of destinations) {
     try {
-      const record = await readParentRecord(reviewId, platform);
+      const record = await readParentRecord(reviewId, platform, scope);
       if (record.version !== 1 || !uuid.test(String(record.id || "")) || record.reviewId !== reviewId || record.platform !== platform
+          || record.scope !== scope || (scope && (typeof record.accountId !== "string" || !record.accountId || publicationAccountScope(record.accountId) !== scope))
           || record.kind !== undefined || !statuses.has(String(record.status)) || typeof record.phase !== "string") {
         result.inspectionIssue = true; continue;
       }
@@ -102,9 +121,18 @@ export async function reviewPublicationSummary(reviewId: string): Promise<Review
   return result;
 }
 
+/** Read-only, bounded, local status decoration. It cannot start or retry uploads. */
+export async function reviewPublicationSummary(reviewId: string): Promise<ReviewPublicationSummary> {
+  if (!uuid.test(reviewId)) return summarize(reviewId);
+  const { records, inspectionIssue } = await findScopedRecords(new Set([reviewId]));
+  return summarize(reviewId, records, inspectionIssue);
+}
+
 /** Sequential reads keep Library polling bounded even with many saved videos. */
 export async function withReviewPublicationSummaries(files: ReviewFile[]): Promise<ReviewFile[]> {
+  if (!files.length) return [];
+  const { records, inspectionIssue } = await findScopedRecords(new Set(files.map(file => file.id)));
   const decorated: ReviewFile[] = [];
-  for (const file of files) decorated.push({ ...file, publication: await reviewPublicationSummary(file.id) });
+  for (const file of files) decorated.push({ ...file, publication: await summarize(file.id, records, inspectionIssue) });
   return decorated;
 }

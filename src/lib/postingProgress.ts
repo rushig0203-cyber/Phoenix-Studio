@@ -12,11 +12,14 @@ export function postingDestinations(jobs: ReviewPublishJob[]): ReviewPublishJob[
 }
 
 export function mergePostingJob(jobs: ReviewPublishJob[], job: ReviewPublishJob) {
+  const sameDestination = (item: ReviewPublishJob) => item.reviewId === job.reviewId && item.platform === job.platform
+    && (item.destinationKey || item.accountId) === (job.destinationKey || job.accountId);
   if (job.kind === "story" && !job.standaloneStory) {
-    const parent = jobs.find(item => item.reviewId === job.reviewId && item.platform === "instagram" && !item.kind);
+    const parent = jobs.find(item => item.companionStory?.id === job.id)
+      || jobs.find(item => sameDestination(item) && item.platform === "instagram" && !item.kind);
     if (parent) return jobs.map(item => item.id === parent.id ? { ...item, companionStory: job } : item);
   }
-  return [...jobs.filter(item => item.id !== job.id && !(item.reviewId === job.reviewId && item.platform === job.platform && item.kind === job.kind))
+  return [...jobs.filter(item => item.id !== job.id && !(sameDestination(item) && item.kind === job.kind))
     .map(item => job.standaloneStory && item.companionStory?.id === job.id
       ? { ...item, companionStory: undefined, companionStoryApproved: undefined, companionStoryDetached: true } : item), job];
 }

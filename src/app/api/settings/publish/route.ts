@@ -8,10 +8,10 @@ export const dynamic = "force-dynamic";
 async function publicSettings(settings: Awaited<ReturnType<typeof db.publishSettings.findUnique>>, origin: string) {
   const channels = await listChannels(origin);
   return {
-    instagramConnected: Boolean(channels.find(channel => channel.platform === "instagram")?.connected),
-    youtubeConnected: Boolean(channels.find(channel => channel.platform === "youtube")?.connected),
-    instagramPublishReady: Boolean(channels.find(channel => channel.platform === "instagram")?.publishReady),
-    youtubePublishReady: Boolean(channels.find(channel => channel.platform === "youtube")?.publishReady),
+    instagramConnected: channels.some(channel => channel.platform === "instagram" && channel.connected),
+    youtubeConnected: channels.some(channel => channel.platform === "youtube" && channel.connected),
+    instagramPublishReady: channels.some(channel => channel.platform === "instagram" && channel.publishReady),
+    youtubePublishReady: channels.some(channel => channel.platform === "youtube" && channel.publishReady),
     aiModel: settings?.aiModel,
     aiTone: settings?.aiTone,
     aiInstructions: settings?.aiInstructions,

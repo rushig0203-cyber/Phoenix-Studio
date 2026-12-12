@@ -30,7 +30,7 @@ async function oldLock(filename, token = deadToken) {
   const old = new Date(Date.now() - 120000); await fs.utimes(filename, old, old);
 }
 async function powershell(shell, code) {
-  const { stdout, stderr } = await execute(shell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', "$ErrorActionPreference='Stop'; . ./scripts/recover-publication-locks.ps1; " + code], { cwd: project, windowsHide: true, timeout: 20000, maxBuffer: 65536 });
+  const { stdout, stderr } = await execute(shell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', "$ErrorActionPreference='Stop'; . ./scripts/recover-publication-locks.ps1; " + code], { cwd: project, windowsHide: true, timeout: 45000, maxBuffer: 65536 });
   assert.equal(stderr, ''); return JSON.parse(stdout.trim());
 }
 async function recover(shell, root, id = reviewId) {
@@ -54,6 +54,25 @@ for (const shell of shells) {
     for (const filename of locks) await assert.rejects(fs.stat(filename), { code: 'ENOENT' });
     for (let i = 0; i < stores.length; i++) assert.equal(await fs.readFile(stores[i], 'utf8'), contents[i]);
     assert.equal(await fs.readFile(unrelated, 'utf8'), deadToken);
+  }));
+
+  test(`${shell}: scoped operation lock recovery supports long paths and preserves other accounts`, async () => isolated(async ({ root }) => {
+    const longRoot = path.join(root, 'fixture'.padEnd(Math.max(7, 186 - root.length), 'x'));
+    const publications = path.join(longRoot, 'storage', 'private', 'review-publications');
+    await fs.mkdir(publications, { recursive: true });
+    const prefix = path.join(publications, reviewId + '-instagram');
+    const scope = 'a'.repeat(32), otherScope = 'b'.repeat(32);
+    const scoped = [prefix + '-story-acct-' + scope + '.json.operation.lock', prefix + '-acct-' + scope + '.json.operation.lock'];
+    const other = prefix + '-story-acct-' + otherScope + '.json.operation.lock';
+    assert.ok(scoped.every(name => name.length > 260), 'The fixture must reach the long-path boundary');
+    for (const filename of [...scoped, other]) await oldLock(filename);
+    const recoverScopes = (story, reel) => powershell(shell, '(Repair-PhoenixAbandonedPublicationLocks ' +
+      [longRoot, reviewId, story, reel].map(quote).join(' ') + ') | ConvertTo-Json -Compress');
+    assert.equal(await recoverScopes('../invalid-scope', scope), false);
+    for (const filename of scoped) await fs.access(filename);
+    assert.equal(await recoverScopes(scope, scope), true);
+    for (const filename of scoped) await assert.rejects(fs.stat(filename), { code: 'ENOENT' });
+    assert.equal(await fs.readFile(other, 'utf8'), deadToken);
   }));
 
   test(`${shell}: live, fresh, malformed, oversized and successor tokens remain unchanged`, async () => isolated(async ({ root, locks }) => {
@@ -183,7 +202,7 @@ for (const shell of shells) {
 test('automatic recovery deletes only the validated native handle, with no path deletion fallback', async () => {
   const helper = await fs.readFile(path.join(__dirname, 'recover-publication-locks.ps1'), 'utf8');
   const guard = await fs.readFile(path.join(__dirname, 'publication-idle.ps1'), 'utf8');
-  assert.match(helper, /CreateFileW\(filename, 0x80010000, 0, IntPtr\.Zero, 3, 0x02200000, IntPtr\.Zero\)/);
+  assert.match(helper, /CreateFileW\(canonicalPath, 0x80010000, 0, IntPtr\.Zero, 3, 0x02200000, IntPtr\.Zero\)/);
   assert.match(helper, /SetFileInformationByHandle\(handle, 4, ref disposition/);
   assert.doesNotMatch(helper, /Remove-Item|Move-Item|File\.Delete|File\.Move|Process\.Start|Start-Process|node\.exe|compiledRuntime/);
   assert.match(guard, /if \(-not \(Test-PhoenixPublicationGuardLocksClear \$locks\)\) \{\s*\. \(Join-Path \$PSScriptRoot 'recover-publication-locks.ps1'\)/);

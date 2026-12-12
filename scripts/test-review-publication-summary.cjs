@@ -18,7 +18,7 @@ const originalFetch = global.fetch;
 global.fetch = () => { throw new Error('Summary must not contact any provider'); };
 let file;
 
-function recordPath(id, platform, kind) { return path.join(publicationRoot, `${id}-${platform}${kind === 'story' ? '-story' : ''}.json`); }
+function recordPath(id, platform, kind, scope) { return path.join(publicationRoot, `${id}-${platform}${kind === 'story' ? '-story' : ''}${scope ? '-acct-' + scope : ''}.json`); }
 function fingerprint(filename) { const stat = fs.statSync(filename); return Object.fromEntries(['size', 'mtimeMs', 'ctimeMs', 'ino', 'dev'].map(key => [key, stat[key]])); }
 function parent(platform, patch = {}) {
   return { version: 1, id: crypto.randomUUID(), reviewId: file.id, platform, status: 'COMPLETE', phase: 'complete', renderTarget: 'instagram',
@@ -26,7 +26,7 @@ function parent(platform, patch = {}) {
     remoteUrl: platform === 'instagram' ? 'https://www.instagram.com/reel/Fixture123/?access_token=PRIVATE#private' : 'https://www.youtube.com/watch?v=Abcdef_1234&secret=PRIVATE',
     updatedAt: '2026-10-08T12:00:00.000Z', accountId: 'PRIVATE ACCOUNT', caption: 'PRIVATE CAPTION', session: 'PRIVATE SESSION', token: 'PRIVATE TOKEN', ...patch };
 }
-function write(platform, value, kind) { fs.writeFileSync(recordPath(file.id, platform, kind), typeof value === 'string' ? value : JSON.stringify(value)); }
+function write(platform, value, kind, scope) { fs.writeFileSync(recordPath(file.id, platform, kind, scope), typeof value === 'string' ? value : JSON.stringify(value)); }
 beforeEach(async () => {
   fs.mkdirSync(publicationRoot, { recursive: true });
   file = reviews.makeReviewFile({ title: 'Summary fixture', targets: ['instagram'], audience: 'general', source: { kind: 'upload', filename: 'test.mp4', licence: 'Test only' }, quality: { audio: 'no-audio', captions: [], hashtags: [], checks: [] } });
@@ -84,6 +84,27 @@ test('only a completed matching parent upload with its exact output fingerprint 
   assert.deepEqual(result.postedTo.map(post => post.remoteUrl), ['https://www.instagram.com/reel/Fixture123/', 'https://www.youtube.com/watch?v=Abcdef_1234']);
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE|accountId|caption|session|token|fingerprint/);
   assert.equal(result.inspectionIssue, undefined);
+});
+
+test('Library preserves each confirmed account and excludes scoped Stories or mismatched account hashes', async () => {
+  const accountId = 'PRIVATE SECOND ACCOUNT';
+  const scope = crypto.createHash('sha256').update(accountId).digest('hex').slice(0, 32);
+  write('instagram', parent('instagram', { status: 'FAILED', phase: 'created' }));
+  write('instagram', parent('instagram', { scope, accountId, kind: 'story' }), 'story', scope);
+  write('youtube', parent('youtube', { scope, accountId: 'PRIVATE WRONG ACCOUNT' }), undefined, scope);
+  const before = await summaries.reviewPublicationSummary(file.id);
+  assert.deepEqual(before, { status: 'GENERATED', postedTo: [], inspectionIssue: true });
+  write('youtube', parent('youtube', { scope, accountId }), undefined, scope);
+  write('instagram', parent('instagram', { scope, accountId, remoteId: '17890000987654321' }), undefined, scope);
+  await reviews.saveReviewFile(file);
+  const response = await route.GET(new Request('http://localhost:3000/api/review-files'));
+  const summary = (await response.json()).find(item => item.id === file.id).publication;
+  assert.equal(summary.status, 'POSTED');
+  assert.deepEqual(summary.postedTo.map(post => post.remoteId), ['17890000987654321', 'Abcdef_1234']);
+  assert.doesNotMatch(JSON.stringify(summary), /PRIVATE|accountId|scope/);
+  write('instagram', parent('instagram'));
+  assert.deepEqual((await summaries.reviewPublicationSummary(file.id)).postedTo.map(post => post.remoteId),
+    ['17890000123456789', '17890000987654321', 'Abcdef_1234']);
 });
 
 test('Facebook Page publishing has its own destination record and reuses an existing output fingerprint', async () => {

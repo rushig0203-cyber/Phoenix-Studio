@@ -7,7 +7,7 @@ import { execFile } from "node:child_process";
 import { Readable } from "node:stream";
 import { writeAtomicJson } from "./atomicJson";
 import { withFileLock } from "./fileLock";
-import { publicationStoreRoot as storeRoot, publicationJobPath as jobPath, publicationPairLock as pairLock } from "./reviewPublicationStore";
+import { publicationStoreRoot as storeRoot, publicationJobPath as jobPath, publicationPairLock as pairLock, publicationEntry, publicationAccountScope, type PublicationDestination } from "./reviewPublicationStore";
 import { captionHashtags, INSTAGRAM_HASHTAG_LIMIT, youtubePostingTextIssue, YOUTUBE_DESCRIPTION_BYTE_LIMIT } from "./postingCopyPolicy";
 import { facebookReelPermalink, stripFootageProvenance } from "./posting";
 import { stockPostingCredits } from "./stockProviders";
@@ -27,7 +27,7 @@ import {
 export type ReviewPublishJob = {
   id: string; reviewId: string; platform: ChannelPlatform;
   status: "QUEUED" | "UPLOADING" | "PROCESSING" | "COMPLETE" | "FAILED" | "NEEDS_CHECK";
-  percent: number; detail: string; accountName: string; privacy: "public" | "unlisted" | "private";
+  percent: number; detail: string; accountName: string; accountId?: string; destinationKey?: string; privacy: "public" | "unlisted" | "private";
   actualPrivacy?: "public" | "unlisted" | "private"; outputTarget?: ReviewTarget;
   bytesUploaded: number; totalBytes: number; canContinue: boolean;
   canRevise?: boolean; caption?: string;
@@ -45,7 +45,7 @@ type StoredPostingDefaults = { version: 1; accountId: string; userTags: string[]
 type Phase = "created" | "initiating" | "session" | "sending" | "processing" | "publishing" | "complete" | "session_unknown" | "publish_unknown";
 type Fingerprint = { size: number; mtimeMs: number; ctimeMs: number; ino: number; dev: number };
 type StoredJob = ReviewPublishJob & {
-  version: 1; phase: Phase; accountId: string; connectionRevision: string;
+  version: 1; phase: Phase; accountId: string; connectionRevision: string; scope?: string;
   title: string; caption: string; madeForKids: boolean; fingerprint: Fingerprint;
   renderTarget: ReviewTarget;
   containerId?: string; queuedAt: number;
@@ -67,7 +67,7 @@ const instagramGraph = (job: StoredJob) => job.instagramGraphVersion === INSTAGR
 const storyBusinessPath = () => path.join(storeRoot(), "instagram-story-business.json");
 const postingDefaultsPath = () => path.join(storeRoot(), "instagram-posting-defaults.json");
 const STORY_BUSINESS_CONFIRMATION = "Confirm that this connected Instagram account is Business, not Creator, before enabling Stories. Facebook Login does not expose a reliable account-type check. Reel posting is unaffected.";
-const operationLock = (job: StoredJob) => `${jobPath(job.reviewId, job.platform, job.kind)}.operation.lock`;
+const operationLock = (job: StoredJob) => `${jobPath(job.reviewId, job.platform, job.kind, job.scope)}.operation.lock`;
 const isPlatform = (value: unknown): value is ChannelPlatform => value === "youtube" || value === "instagram" || value === "facebook";
 const isRenderTarget = (value: unknown): value is ReviewTarget => value === "youtube" || value === "instagram";
 const validId = (value: unknown): value is string => typeof value === "string" && safeReviewId(value) && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value);
@@ -180,12 +180,13 @@ async function readyMedia(reviewId: string, platform: ChannelPlatform, expected?
     throw problem("The rendered video is missing or cannot be read. Render it again before uploading.");
   }
 }
-async function readStored(reviewId: string, platform: ChannelPlatform, kind?: "story"): Promise<StoredJob | null> {
+async function readStored(reviewId: string, platform: ChannelPlatform, kind?: "story", scope?: string): Promise<StoredJob | null> {
   try {
-    const filename = jobPath(reviewId, platform, kind); const stats = await fs.stat(filename);
-    if (stats.size > JSON_LIMIT) throw problem("The saved upload status needs local inspection.", 500);
+    const filename = jobPath(reviewId, platform, kind, scope); const stats = await fs.lstat(filename);
+    if (!stats.isFile() || stats.size > JSON_LIMIT) throw problem("The saved upload status needs local inspection.", 500);
     const value = JSON.parse(await fs.readFile(filename, "utf8")) as StoredJob;
     if (value.version !== 1 || !validId(value.id) || value.reviewId !== reviewId || value.platform !== platform || value.kind !== kind
+        || typeof value.accountId !== "string" || !value.accountId || value.scope !== scope || (scope && scope !== publicationAccountScope(value.accountId))
         || (kind === "story" && (platform !== "instagram" || (value.standaloneStory === true ? value.parentReelId !== undefined : !validId(value.parentReelId)) || value.companionStoryApproved !== undefined))
         || (value.standaloneStory !== undefined && (kind !== "story" || value.standaloneStory !== true))
         || (value.detachedFromReelId !== undefined && (kind !== "story" || value.standaloneStory !== true || !validId(value.detachedFromReelId)))
@@ -208,7 +209,31 @@ async function readStored(reviewId: string, platform: ChannelPlatform, kind?: "s
 }
 async function persist(job: StoredJob) {
   job.updatedAt = now(); await fs.mkdir(storeRoot(), { recursive: true, mode: 0o700 });
-  await writeAtomicJson(jobPath(job.reviewId, job.platform, job.kind), job);
+  await writeAtomicJson(jobPath(job.reviewId, job.platform, job.kind, job.scope), job);
+}
+function readDestination({ reviewId, platform, kind, scope }: PublicationDestination) {
+  return readStored(reviewId, platform, kind, scope);
+}
+async function listStored(reviewId: string, platform?: ChannelPlatform, kind?: "story") {
+  const names = await fs.readdir(storeRoot()).catch(error => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  });
+  const saved = names.map(publicationEntry).filter((entry): entry is PublicationDestination =>
+    !!entry && entry.reviewId === reviewId && (!platform || (entry.platform === platform && entry.kind === kind)));
+  const order = { youtube: 0, instagram: 1, facebook: 3 };
+  saved.sort((left, right) => order[left.platform] - order[right.platform] || Number(!!left.kind) - Number(!!right.kind));
+  return (await Promise.all(saved.map(readDestination))).filter((job): job is StoredJob => Boolean(job));
+}
+async function savedForAccount(reviewId: string, platform: ChannelPlatform, accountId: string, kind?: "story") {
+  const legacy = await readStored(reviewId, platform, kind);
+  if (legacy?.accountId === accountId) return { existing: legacy, scope: undefined };
+  const scope = publicationAccountScope(accountId);
+  const existing = await readStored(reviewId, platform, kind, scope);
+  return { existing, scope: existing || legacy ? scope : undefined };
+}
+function matchingInstagramJob(job: StoredJob, kind?: "story") {
+  return savedForAccount(job.reviewId, "instagram", job.accountId, kind).then(value => value.existing);
 }
 async function operationActive(job: StoredJob) {
   try { return Date.now() - (await fs.stat(operationLock(job))).mtimeMs < LEASE_MS; }
@@ -249,13 +274,13 @@ function publicRemoteUrl(value: string | undefined, platform: ChannelPlatform, r
     url.search = ""; url.hash = ""; return url.href;
   } catch { return undefined; }
 }
-async function publicJob(job: StoredJob): Promise<ReviewPublishJob> {
+async function publicJob(job: StoredJob, dock = false): Promise<ReviewPublishJob> {
   const freshQueue = job.status === "QUEUED" && Date.now() - job.queuedAt < LEASE_MS;
   const interrupted = ["QUEUED", "UPLOADING", "PROCESSING"].includes(job.status) && !freshQueue && !await operationActive(job);
   const remoteUrl = publicRemoteUrl(job.remoteUrl, job.platform, job.remoteId);
-  const story = job.platform === "instagram" && !job.kind && job.companionStoryApproved ? await readStored(job.reviewId, "instagram", "story") : null;
+  const story = job.platform === "instagram" && !job.kind && job.companionStoryApproved ? await matchingInstagramJob(job, "story") : null;
   const companionDetached = detachedStoryMatches(story, job);
-  const parent = job.kind === "story" && !job.standaloneStory && job.phase === "created" ? await readStored(job.reviewId, "instagram") : null;
+  const parent = job.kind === "story" && !job.standaloneStory && job.phase === "created" ? await matchingInstagramJob(job) : null;
   const waitingForReel = parent && parent.id === job.parentReelId && parent.phase !== "complete";
   const parentStopped = waitingForReel && !["QUEUED", "UPLOADING", "PROCESSING"].includes(parent.status);
   // Status remains local and credential-free. The confirmed revision POST
@@ -266,7 +291,8 @@ async function publicJob(job: StoredJob): Promise<ReviewPublishJob> {
     id: job.id, reviewId: job.reviewId, platform: job.platform,
     status: waitingForReel ? parentStopped ? "NEEDS_CHECK" : "QUEUED" : interrupted ? "NEEDS_CHECK" : job.status,
     percent: job.percent, detail: waitingForReel ? parentStopped ? "Matching Story is waiting for its Reel. Continue or check the Reel first; no Story has been sent." : "Matching Story approved; waiting for its Reel to finish. No Story has been sent yet." : interrupted ? "Upload work stopped. Continue explicitly to check its saved state; Phoenix will not restart it automatically." : job.detail,
-    accountName: job.accountName, privacy: job.privacy, outputTarget: job.renderTarget,
+    accountName: job.accountName, destinationKey: publicationAccountScope(job.accountId),
+    ...(dock ? {} : { accountId: job.accountId }), privacy: job.privacy, outputTarget: job.renderTarget,
     ...(job.actualPrivacy ? { actualPrivacy: job.actualPrivacy } : {}), bytesUploaded: job.bytesUploaded, totalBytes: job.totalBytes,
     canContinue: waitingForReel ? false : interrupted ? continuable(job) : job.canContinue,
     ...(canRevise ? { canRevise: true, caption: job.caption } : {}),
@@ -281,44 +307,41 @@ async function publicJob(job: StoredJob): Promise<ReviewPublishJob> {
     ...(job.omittedUserTags ? { omittedUserTags: [...job.omittedUserTags] } : {}),
     ...(job.companionStoryApproved && !companionDetached ? { companionStoryApproved: true } : {}),
     ...(companionDetached ? { companionStoryDetached: true } : {}),
-    ...(story && story.parentReelId === job.id ? { companionStory: await publicJob(story) } : {}),
+    ...(story && story.parentReelId === job.id ? { companionStory: await publicJob(story, dock) } : {}),
   };
 }
 /** Reading status never loads credentials, refreshes tokens, contacts a provider, or dispatches work. */
 export async function listReviewPublishJobs(reviewId: string) {
   if (!validId(reviewId)) throw problem("Review video not found.", 404);
-  const [youtubeJob, instagramJob, story, facebookJob] = await Promise.all([readStored(reviewId, "youtube"), readStored(reviewId, "instagram"), readStored(reviewId, "instagram", "story"), readStored(reviewId, "facebook")]);
-  const jobs = [youtubeJob, instagramJob, story?.standaloneStory ? story : null, facebookJob];
-  return Promise.all(jobs.filter((job): job is StoredJob => Boolean(job)).map(publicJob));
+  return Promise.all((await listStored(reviewId)).filter(job => !job.kind || job.standaloneStory).map(job => publicJob(job)));
 }
 
 /** One local snapshot for the dock. Never reads media, credentials or provider sessions. */
 export async function listReviewPublicationProgress() {
   const jobs: ReviewPublishJob[] = [], titles: Record<string, string> = {};
   let limited = false, inspectionIssue = false, inspected = 0;
-  const reviews = new Set<string>();
+  const reviews = new Map<string, PublicationDestination[]>();
   try {
     const directory = await fs.opendir(storeRoot());
     for await (const entry of directory) {
       if (++inspected > 4000) { limited = true; break; }
       if (!entry.isFile()) continue;
-      const match = entry.name.match(/^([a-f0-9-]{36})-(youtube|instagram|facebook)(-story)?\.json$/i);
-      if (!match || !validId(match[1]) || (match[3] && match[2] !== "instagram")) continue;
-      reviews.add(match[1]);
+      const destination = publicationEntry(entry.name);
+      if (!destination) continue;
+      const group = reviews.get(destination.reviewId) || [];
+      group.push(destination);
+      reviews.set(destination.reviewId, group);
       if (reviews.size >= 500) { limited = true; break; }
     }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  for (const reviewId of reviews) {
+  for (const [reviewId, destinations] of reviews) {
     try {
-      const saved = await listReviewPublishJobs(reviewId);
-      jobs.push(...saved);
-      const first = saved[0];
-      if (first) {
-        const record = await readStored(reviewId, first.platform, first.kind);
-        if (typeof record?.title === "string") titles[reviewId] = record.title.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 100);
-      }
+      const saved = (await Promise.all(destinations.map(readDestination))).filter((job): job is StoredJob => Boolean(job && (!job.kind || job.standaloneStory)));
+      jobs.push(...await Promise.all(saved.map(job => publicJob(job, true))));
+      const record = saved[0];
+      if (typeof record?.title === "string") titles[reviewId] = record.title.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 100);
     } catch { inspectionIssue = true; }
   }
   return { jobs, titles, limited, inspectionIssue };
@@ -389,9 +412,24 @@ export async function searchInstagramLocations(reviewId: string, query: string, 
   } catch (error) { if (error instanceof ReviewPublishingError) return { locations: [], reason: error.message }; throw error; }
 }
 
+async function instagramPreferenceFile(legacy: string, accountId: string, writing = false) {
+  const scoped = legacy.slice(0, -".json".length) + "-acct-" + publicationAccountScope(accountId) + ".json";
+  try { await fs.lstat(scoped); return scoped; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  if (!writing) return legacy;
+  try {
+    const stats = await fs.lstat(legacy);
+    if (!stats.isFile() || stats.size > 4096) return scoped;
+    const previous = JSON.parse(await fs.readFile(legacy, "utf8"));
+    return previous?.accountId === accountId ? legacy : scoped;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? legacy : scoped;
+  }
+}
+
 async function readPostingDefaults(access: ChannelPublishAccess): Promise<StoredPostingDefaults | null> {
   try {
-    const filename = postingDefaultsPath(); const stat = await fs.stat(filename);
+    const filename = await instagramPreferenceFile(postingDefaultsPath(), access.accountId); const stat = await fs.lstat(filename);
     if (!stat.isFile() || stat.size > 4096) throw problem("Saved posting choices need local inspection; no defaults were applied.", 500);
     const value = JSON.parse(await fs.readFile(filename, "utf8")) as StoredPostingDefaults;
     const tags = publicInstagramUserTags(value.userTags);
@@ -463,7 +501,7 @@ export async function saveInstagramPostingDefaults(reviewId: string, body: Recor
   await withFileLock(`${postingDefaultsPath()}.lock`, async () => {
     await assertCurrent(access);
     await fs.mkdir(storeRoot(), { recursive: true, mode: 0o700 });
-    await writeAtomicJson(postingDefaultsPath(), { version: 1, accountId: access.accountId, userTags, ...(verified ? { location: verified } : {}), ...(locationQuery ? { locationQuery } : {}) } satisfies StoredPostingDefaults);
+    await writeAtomicJson(await instagramPreferenceFile(postingDefaultsPath(), access.accountId, true), { version: 1, accountId: access.accountId, userTags, ...(verified ? { location: verified } : {}), ...(locationQuery ? { locationQuery } : {}) } satisfies StoredPostingDefaults);
   });
   return { userTags, ...(verified ? { location: verified } : {}), ...(locationQuery ? { locationQuery } : {}) };
 }
@@ -607,9 +645,10 @@ async function assertStoryAccount(access: ChannelPublishAccess) {
   // owner-confirmed type; current connection/permissions are checked above.
   // Meta still enforces present eligibility when the Story is submitted.
   try {
-    const stats = await fs.stat(storyBusinessPath());
-    if (stats.size > 2048) throw new Error();
-    const saved = JSON.parse(await fs.readFile(storyBusinessPath(), "utf8"));
+    const filename = await instagramPreferenceFile(storyBusinessPath(), access.accountId);
+    const stats = await fs.lstat(filename);
+    if (!stats.isFile() || stats.size > 2048) throw new Error();
+    const saved = JSON.parse(await fs.readFile(filename, "utf8"));
     if (saved.version === 1 && saved.accountId === access.accountId && typeof saved.connectionRevision === "string" && saved.connectionRevision.trim()
         && saved.connectionRevision.length <= 200 && !/[\u0000-\u001f\u007f]/.test(saved.connectionRevision)
         && saved.accountType === "BUSINESS" && Number.isFinite(Date.parse(saved.confirmedAt)) && Date.parse(saved.confirmedAt) <= Date.now()) {
@@ -630,7 +669,7 @@ export async function confirmInstagramStoryBusiness(reviewId: string, body: Reco
   await withFileLock(`${storyBusinessPath()}.lock`, async () => {
     await assertCurrent(access);
     await fs.mkdir(storeRoot(), { recursive: true, mode: 0o700 });
-    await writeAtomicJson(storyBusinessPath(), { version: 1, accountId: access.accountId, connectionRevision: access.connectionRevision, accountType: "BUSINESS", confirmedAt: now() });
+    await writeAtomicJson(await instagramPreferenceFile(storyBusinessPath(), access.accountId, true), { version: 1, accountId: access.accountId, connectionRevision: access.connectionRevision, accountType: "BUSINESS", confirmedAt: now() });
   });
   return checkInstagramStoryCapability(reviewId, revision);
 }
@@ -651,7 +690,7 @@ export async function checkInstagramStoryCapability(reviewId: string, connection
 
 async function assertStoryParent(job: StoredJob) {
   if (job.standaloneStory) return;
-  const parent = await readStored(job.reviewId, "instagram");
+  const parent = await matchingInstagramJob(job);
   if (!parent || parent.id !== job.parentReelId || !parent.companionStoryApproved || parent.phase !== "complete" || parent.status !== "COMPLETE" || !parent.remoteId ||
       parent.accountId !== job.accountId || parent.connectionRevision !== job.connectionRevision || parent.renderTarget !== job.renderTarget || !sameFile(parent.fingerprint, job.fingerprint)) {
     throw problem("The confirmed Reel must finish successfully before its matching Story. Phoenix will never repeat the Reel to retry a Story.", 409);
@@ -671,20 +710,27 @@ export async function prepareReviewPublication(reviewId: string, body: Record<st
     const revision = checkedText(body.connectionRevision, "Channel connection", 200);
     // Serialize with Reel-plus-Story creation as both use the same Story slot.
     return withFileLock(pairLock(reviewId, "instagram"), async () => withFileLock(pairLock(reviewId, "instagram", "story"), async () => {
-      const existing = await readStored(reviewId, "instagram", "story");
+      const saved = await listStored(reviewId, "instagram", "story");
+      const selected = saved.find(job => body.jobId === undefined ? job.connectionRevision === revision : job.id === body.jobId);
+      if (selected && body.jobId === undefined) return { job: await publicJob(selected), dispatch: false };
+      if (body.jobId !== undefined && !selected) throw problem("Saved matching Story not found.", 404);
+      const access = await accessFor("instagram", revision);
+      if (selected && (access.accountId !== selected.accountId || access.connectionRevision !== selected.connectionRevision)) {
+        throw problem("The destination connection changed. The saved matching Story cannot be changed.", 409);
+      }
+      const { existing, scope } = await savedForAccount(reviewId, "instagram", access.accountId, "story");
       if (existing) {
         if (body.jobId === undefined) return { job: await publicJob(existing), dispatch: false };
-        const parent = await readStored(reviewId, "instagram");
+        const parent = await matchingInstagramJob(existing);
         const freshQueue = existing.status === "QUEUED" && Date.now() - existing.queuedAt < LEASE_MS;
         if (existing.id !== body.jobId || !detachableStory(existing, parent) || freshQueue || await operationActive(existing) || await operationActive(parent!)) {
           throw problem("Only an untouched matching Story waiting on a failed, unaccepted Reel can be explicitly approved as Story only. Check the saved requests; active or ambiguous uploads cannot change.", 409);
         }
         return withFileLock(operationLock(parent!), async () => withFileLock(operationLock(existing), async () => {
-          const current = await readStored(reviewId, "instagram", "story"), currentParent = await readStored(reviewId, "instagram");
+          const current = await readDestination(existing), currentParent = await readDestination(parent!);
           if (!current || !currentParent || current.id !== existing.id || currentParent.id !== parent!.id || !detachableStory(current, currentParent)
               || (current.status === "QUEUED" && Date.now() - current.queuedAt < LEASE_MS)) throw problem("The saved Story or Reel changed before its Story-only approval could be applied. Check their status again.", 409);
           if (await getChannelUploadSession(current.id) || await getChannelUploadSession(currentParent.id)) throw problem("A provider session already exists. Check the existing uploads before changing the matching Story.", 409);
-          const access = await accessFor("instagram", revision);
           if (access.accountId !== current.accountId || access.connectionRevision !== current.connectionRevision) throw problem("The destination connection changed. The saved matching Story cannot be changed.", 409);
           const media = await readyMedia(reviewId, "instagram", current.fingerprint, current.renderTarget);
           assertStoryMedia(media); await assertStoryAccount(access); await assertCurrent(access);
@@ -698,9 +744,9 @@ export async function prepareReviewPublication(reviewId: string, body: Record<st
       }
       if (body.jobId !== undefined) throw problem("Saved matching Story not found.", 404);
       const media = await readyMedia(reviewId, "instagram"); assertStoryMedia(media);
-      const access = await accessFor("instagram", revision); await assertStoryAccount(access); await assertCurrent(access);
+      await assertStoryAccount(access); await assertCurrent(access);
       const job: StoredJob = {
-        version: 1, id: crypto.randomUUID(), reviewId, platform: "instagram", kind: "story", standaloneStory: true,
+        version: 1, id: crypto.randomUUID(), reviewId, platform: "instagram", kind: "story", standaloneStory: true, scope,
         status: "QUEUED", phase: "created", percent: 0, detail: "Story-only upload explicitly approved and queued. No Reel will be created.",
         accountName: access.name, accountId: access.accountId, connectionRevision: access.connectionRevision,
         privacy: "public", title: media.file.title.slice(0, 100), caption: "", madeForKids: false,
@@ -719,11 +765,11 @@ export async function prepareReviewPublication(reviewId: string, body: Record<st
     if (!userTags) throw problem(`Choose at most ${INSTAGRAM_USER_TAG_LIMIT} valid Instagram usernames, or explicitly choose an empty tag list.`);
     checkPlatformPostingText("instagram", "", caption);
     return withFileLock(pairLock(reviewId, "instagram"), async () => {
-      const saved = await readStored(reviewId, "instagram");
-      if (!saved || saved.id !== body.jobId) throw problem("Saved rejected Instagram upload not found.", 404);
+      const saved = (await listStored(reviewId, "instagram")).find(job => job.id === body.jobId);
+      if (!saved) throw problem("Saved rejected Instagram upload not found.", 404);
       if (!revisable(saved) || await operationActive(saved)) throw problem("Only a failed Instagram request with no container or video transfer can be corrected. Check or continue the existing upload instead.", 409);
       return withFileLock(operationLock(saved), async () => {
-        const job = await readStored(reviewId, "instagram");
+        const job = await readDestination(saved);
         if (!job || job.id !== body.jobId || !revisable(job)) throw problem("This saved upload changed while its corrections were being reviewed. Check its status again.", 409);
         if (await getChannelUploadSession(job.id)) throw problem("This upload already has a private provider session. Its confirmed posting choices cannot be changed; check the existing upload.", 409);
         const access = await accessFor("instagram", job.connectionRevision);
@@ -732,7 +778,7 @@ export async function prepareReviewPublication(reviewId: string, body: Record<st
         await assertCurrent(access);
         let detachedCompanion = false;
         if (job.companionStoryApproved) {
-          const story = await readStored(reviewId, "instagram", "story");
+          const story = await matchingInstagramJob(job, "story");
           detachedCompanion = detachedStoryMatches(story, job);
           if (!detachedCompanion) {
             assertStoryMedia(media); await assertStoryAccount(access);
@@ -796,8 +842,8 @@ export async function prepareReviewPublication(reviewId: string, body: Record<st
       requestedUserTags = tags;
     }
     return withFileLock(pairLock(reviewId, platform), async () => {
-      const existing = await readStored(reviewId, platform);
-      if (existing) return { job: await publicJob(existing), dispatch: false };
+      const saved = (await listStored(reviewId, platform)).find(job => job.connectionRevision === revision);
+      if (saved) return { job: await publicJob(saved), dispatch: false };
       const media = await readyMedia(reviewId, platform);
       // Stock provenance remains in saved metadata, not the social caption.
       // Only recognizable generated footer blocks are removed; owner text and
@@ -808,6 +854,8 @@ export async function prepareReviewPublication(reviewId: string, body: Record<st
       checkPlatformPostingText(platform, title, caption);
       if (caption.length > (platform === "youtube" ? 5000 : 2200)) throw problem("Shorten the caption to fit the platform's limit.");
       const access = await accessFor(platform, revision);
+      const { existing, scope } = await savedForAccount(reviewId, platform, access.accountId);
+      if (existing) return { job: await publicJob(existing), dispatch: false };
       if (platform === "instagram" && access.loginType !== "facebook") throw problem("This Instagram connection verifies identity only. Connect a Facebook-linked professional account with publishing permission.", 403);
       await assertCurrent(access);
       if (body.companionStory === true) { assertStoryMedia(media); await assertStoryAccount(access); }
@@ -815,7 +863,7 @@ export async function prepareReviewPublication(reviewId: string, body: Record<st
       const audio = requestedAudio ? await verifiedInstagramAudio(requestedAudio, access) : undefined;
       if (body.automaticTags === true) requestedUserTags = automaticInstagramUserTags(media.file, access.name);
       const job: StoredJob = {
-        version: 1, id: crypto.randomUUID(), reviewId, platform, status: "QUEUED", phase: "created",
+        version: 1, id: crypto.randomUUID(), reviewId, platform, scope, status: "QUEUED", phase: "created",
         percent: 0, detail: "Confirmed upload queued. Keep Phoenix running while it sends the saved video.", accountName: access.name,
         accountId: access.accountId, connectionRevision: access.connectionRevision,
         privacy: privacy as PublishInput["privacy"] & ReviewPublishJob["privacy"], title, caption, madeForKids,
@@ -829,9 +877,9 @@ export async function prepareReviewPublication(reviewId: string, body: Record<st
         ...(body.automaticTags === true ? { automaticTags: true } : {}),
       };
       if (job.companionStoryApproved) {
-        const orphan = await readStored(reviewId, "instagram", "story");
+        const { existing: orphan, scope: storyScope } = await savedForAccount(reviewId, "instagram", access.accountId, "story");
         if (orphan) throw problem("A saved matching Story already exists without its Reel record. Inspect the local upload history before creating another request.", 409);
-        const story: StoredJob = { ...job, id: crypto.randomUUID(), kind: "story", parentReelId: job.id, companionStoryApproved: undefined,
+        const story: StoredJob = { ...job, id: crypto.randomUUID(), kind: "story", scope: storyScope, parentReelId: job.id, companionStoryApproved: undefined,
           location: undefined, audio: undefined, userTags: undefined, automaticTags: undefined, omittedUserTags: undefined,
           instagramGraphVersion: undefined, caption: "", detail: "Matching Story approved. Waiting for this Reel to finish; the same saved MP4 will be reused." };
         await persist(story);
@@ -846,8 +894,8 @@ export async function prepareReviewPublication(reviewId: string, body: Record<st
   const candidates: Array<{ platform: ChannelPlatform; kind?: "story" }> = body.action === "continue-story" ? [{ platform: "instagram", kind: "story" }] : [{ platform: "youtube" }, { platform: "instagram" }, { platform: "facebook" }];
   for (const { platform, kind } of candidates) {
     const result = await withFileLock(pairLock(reviewId, platform, kind), async () => {
-      const job = await readStored(reviewId, platform, kind);
-      if (!job || job.id !== body.jobId) return null;
+      const job = (await listStored(reviewId, platform, kind)).find(job => job.id === body.jobId);
+      if (!job) return null;
       if (job.phase === "complete" || await operationActive(job) || (job.status === "QUEUED" && Date.now() - job.queuedAt < LEASE_MS)) return { job: await publicJob(job), dispatch: false };
       if (!continuable(job)) throw problem("The provider may have accepted the previous request. Check the destination channel before taking another action; Phoenix will not repeat an ambiguous publish.", 409);
       checkPlatformPostingText(platform, job.title, job.caption);
@@ -1231,14 +1279,14 @@ async function instagram(job: StoredJob, access: ChannelPublishAccess) {
 /** Called only from a confirmed POST's after() callback; importing the module does not run jobs. */
 export async function runReviewPublication(reviewId: string, jobId: string) {
   if (!validId(reviewId) || !validId(jobId)) return;
-  for (const { platform, kind } of [{ platform: "youtube" }, { platform: "instagram" }, { platform: "instagram", kind: "story" }, { platform: "facebook" }] as Array<{ platform: ChannelPlatform; kind?: "story" }>) {
-    const saved = await readStored(reviewId, platform, kind);
-    if (!saved || saved.id !== jobId) continue;
+  const saved = (await listStored(reviewId)).find(job => job.id === jobId);
+  if (saved) {
+    const { platform, kind } = saved;
     try {
       // Own this job while it waits, then allow just one upload across all processes.
       // Both locks heartbeat; GET can distinguish a live queue from interrupted work.
       await withFileLock(operationLock(saved), async () => {
-        const job = await readStored(reviewId, platform, kind);
+        const job = await readDestination(saved);
         if (!job || job.id !== jobId || job.status !== "QUEUED" || !continuable(job)) return;
         job.detail = "Waiting for Phoenix's upload slot. One video uploads at a time to keep memory use small.";
         await persist(job);
@@ -1275,7 +1323,7 @@ export async function runReviewPublication(reviewId: string, jobId: string) {
       // Never overwrite a job whose own operation is still running.
       try {
         await withFileLock(pairLock(reviewId, platform, kind), async () => {
-          const job = await readStored(reviewId, platform, kind);
+          const job = await readDestination(saved);
           if (!job || job.id !== jobId || job.status !== "QUEUED" || await operationActive(job)) return;
           job.status = "FAILED"; job.canContinue = continuable(job);
           job.detail = "Another upload is using Phoenix's upload slot, or the local upload store is busy. Continue explicitly after it finishes.";
@@ -1286,9 +1334,9 @@ export async function runReviewPublication(reviewId: string, jobId: string) {
     // Only the current confirmed Reel can trigger its new companion. Old posts
     // have no approval flag. Story continuation always uses the Story's own ID.
     if (platform === "instagram" && !kind) {
-      const parent = await readStored(reviewId, platform);
+      const parent = await readDestination(saved);
       if (parent?.id === jobId && parent.phase === "complete" && parent.companionStoryApproved) {
-        const story = await readStored(reviewId, platform, "story");
+        const story = await matchingInstagramJob(parent, "story");
         if (story?.parentReelId === parent.id && story.status === "QUEUED" && story.phase === "created") await runReviewPublication(reviewId, story.id);
       }
     }

@@ -443,6 +443,98 @@ test("create is durable, reviewed caption is immutable, provenance stays in file
   const publicJson = JSON.stringify(first.job); assert.ok(!publicJson.includes(temporary)); assert.ok(!publicJson.includes("fixture-secret-token")); assert.ok(!publicJson.includes("accessToken"));
 });
 
+test("the same YouTube video can upload to two channels and resume only the original account's session", async t => {
+  const { id } = await fixture("youtube", 100);
+  const originalAccess = channels.getChannelPublishAccess;
+  t.after(() => { channels.getChannelPublishAccess = originalAccess; });
+  const first = { accountId: "fixture-first-channel", name: "First channel", accessToken: "fixture-first-token" };
+  const second = { accountId: "fixture-second-channel", name: "Second channel", accessToken: "fixture-second-token" };
+  let rejectOriginalDestination = false;
+  channels.getChannelPublishAccess = async (platform, revision) => {
+    const access = await originalAccess(platform, "fixture-revision");
+    const destination = {
+      "first-revision": rejectOriginalDestination ? second : first,
+      "first-renewed-revision": first,
+      "second-revision": second,
+    }[revision];
+    assert.ok(destination);
+    return { ...access, ...destination, connectionRevision: revision };
+  };
+  const firstRequest = settings("youtube", { connectionRevision: "first-revision", caption: "First audience" });
+  const secondRequest = settings("youtube", { connectionRevision: "second-revision", caption: "Second audience" });
+  const firstPost = await publishing.prepareReviewPublication(id, firstRequest);
+  const secondPost = await publishing.prepareReviewPublication(id, secondRequest);
+  assert.equal(firstPost.dispatch, true);
+  assert.equal(secondPost.dispatch, true);
+  assert.notEqual(firstPost.job.id, secondPost.job.id);
+  assert.equal(readStored(id).id, firstPost.job.id);
+  const snapshot = await publishing.listReviewPublicationProgress();
+  const dockJobs = snapshot.jobs.filter(job => job.reviewId === id);
+  const destinations = await publishing.listReviewPublishJobs(id);
+  assert.deepEqual(new Map(dockJobs.map(job => [job.id, job.destinationKey])),
+    new Map(destinations.map(job => [job.id, job.destinationKey])));
+  assert.equal(new Set(dockJobs.map(job => job.destinationKey)).size, 2);
+  const dockJson = JSON.stringify(dockJobs);
+  for (const job of dockJobs) {
+    assert.ok(job.destinationKey);
+    assert.equal(job.accountId, undefined);
+  }
+  for (const { accountId, accessToken } of [first, second]) {
+    assert.equal(dockJson.includes(accountId), false);
+    assert.equal(dockJson.includes(accessToken), false);
+  }
+  assert.deepEqual(new Map(destinations.map(job => [job.id, job.accountId])), new Map([
+    [firstPost.job.id, first.accountId], [secondPost.job.id, second.accountId],
+  ]));
+
+  const initiated = [], uploaded = [];
+  global.fetch = async (url, options) => {
+    const token = options.headers.Authorization;
+    const label = token === "Bearer fixture-first-token" ? "first" : token === "Bearer fixture-second-token" ? "second" : null;
+    assert.ok(label);
+    if (options.method === "POST") {
+      initiated.push(label);
+      const expected = label === "first" ? "First audience" : "Second audience";
+      assert.equal(JSON.parse(options.body).snippet.description, expected);
+      return new Response(null, { headers: { Location: location.replace("fixture-private-session", label + "-fixture-session") } });
+    }
+    assert.equal(new URL(url).searchParams.get("upload_id"), label + "-fixture-session");
+    if (!options.body) {
+      return new Response(null, {
+        status: 308, headers: uploaded.includes("first:0") && label === "first" ? { Range: "bytes=0-49" } : {},
+      });
+    }
+    const offset = uploaded.includes("first:0") && label === "first" ? 50 : 0;
+    await consumeStream(options, offset);
+    uploaded.push(label + ":" + offset);
+    if (label === "first" && offset === 0) return new Response(null, { status: 308, headers: { Range: "bytes=0-49" } });
+    return Response.json({ id: label === "first" ? "firstVideo1" : "secondVid02" }, { status: 201 });
+  };
+
+  await publishing.runReviewPublication(id, firstPost.job.id);
+  const retry = { action: "continue", jobId: firstPost.job.id, confirm: true };
+  rejectOriginalDestination = true;
+  await assert.rejects(publishing.prepareReviewPublication(id, retry), /destination account changed/);
+  assert.deepEqual(initiated, ["first"]);
+  assert.deepEqual(uploaded, ["first:0"]);
+  rejectOriginalDestination = false;
+  assert.equal((await publishing.prepareReviewPublication(id, retry)).dispatch, true);
+  await publishing.runReviewPublication(id, secondPost.job.id);
+  await publishing.runReviewPublication(id, firstPost.job.id);
+  assert.deepEqual(initiated, ["first", "second"]);
+  assert.deepEqual(uploaded, ["first:0", "second:0", "first:50"]);
+  const completed = new Map((await publishing.listReviewPublishJobs(id)).map(job => [job.id, job]));
+  assert.equal(completed.get(firstPost.job.id).remoteId, "firstVideo1");
+  assert.equal(completed.get(secondPost.job.id).remoteId, "secondVid02");
+  for (const [jobId, body] of [[firstPost.job.id, firstRequest], [secondPost.job.id, secondRequest],
+    [firstPost.job.id, { ...firstRequest, connectionRevision: "first-renewed-revision" }]]) {
+    const duplicate = await publishing.prepareReviewPublication(id, { ...body, caption: "Duplicate text" });
+    assert.equal(duplicate.dispatch, false);
+    assert.equal(duplicate.job.id, jobId);
+    assert.equal(duplicate.job.status, "COMPLETE");
+  }
+});
+
 async function withExpiredYouTubeAccess(run) {
   const previous = process.env.PHOENIX_CHANNEL_STORAGE;
   const mocked = Object.fromEntries(Object.keys(originalChannelExports).map(key => [key, channels[key]]));
@@ -1020,6 +1112,41 @@ test("Business confirmation is account-bound across token renewal while current 
   await assert.rejects(publishing.confirmInstagramStoryBusiness(id, businessSettings()), /connection changed/);
   channelChanged = false; instagramLogin = "instagram";
   await assert.rejects(publishing.confirmInstagramStoryBusiness(id, businessSettings()), /Facebook-linked/);
+});
+
+test("Instagram keeps each account's matching Story attached only to its own Reel", async t => {
+  const { id } = await confirmedStoryFixture();
+  const originalAccess = channels.getChannelPublishAccess;
+  t.after(() => { channels.getChannelPublishAccess = originalAccess; });
+  const firstAccount = instagramAccount;
+  const secondAccount = "555555555555555";
+  const secondRevision = "second-instagram-revision";
+  channels.getChannelPublishAccess = async (platform, revision) => {
+    const access = await originalAccess(platform, "fixture-revision");
+    if (revision === secondRevision) {
+      return { ...access, accountId: secondAccount, name: "Fixture second Instagram", connectionRevision: secondRevision };
+    }
+    assert.equal(revision, "fixture-revision");
+    return access;
+  };
+  const first = await publishing.prepareReviewPublication(id, settings("instagram", { companionStory: true }));
+  const secondSettings = settings("instagram", { companionStory: true, connectionRevision: secondRevision });
+  await assert.rejects(publishing.prepareReviewPublication(id, secondSettings), /Business/);
+  assert.equal((await publishing.confirmInstagramStoryBusiness(id, businessSettings({ connectionRevision: secondRevision }))).ready, true);
+  assert.equal((await publishing.checkInstagramStoryCapability(id, "fixture-revision")).ready, true);
+  const second = await publishing.prepareReviewPublication(id, secondSettings);
+  assert.equal(second.dispatch, true);
+  assert.notEqual(first.job.id, second.job.id);
+  assert.notEqual(first.job.companionStory.id, second.job.companionStory.id);
+  const jobs = new Map((await publishing.listReviewPublishJobs(id)).map(job => [job.accountId, job]));
+  for (const [account, saved] of [[firstAccount, first.job], [secondAccount, second.job]]) {
+    assert.equal(jobs.get(account).id, saved.id);
+    assert.equal(jobs.get(account).companionStory.id, saved.companionStory.id);
+    assert.equal(jobs.get(account).companionStory.accountId, account);
+  }
+  const duplicate = await publishing.prepareReviewPublication(id, secondSettings);
+  assert.equal(duplicate.dispatch, false);
+  assert.equal(duplicate.job.companionStory.id, second.job.companionStory.id);
 });
 
 test("ordinary Story status polling is read-only and cannot load credentials or dispatch uploads", async () => {

@@ -1,15 +1,18 @@
-function Repair-PhoenixAbandonedPublicationLocks([string]$Root, [string]$ReviewId) {
+function Repair-PhoenixAbandonedPublicationLocks([string]$Root, [string]$ReviewId, [string]$StoryScope, [string]$ReelScope) {
     try {
         if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or $ReviewId -cnotmatch '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$') { return $false }
+        if (($StoryScope -and $StoryScope -cnotmatch '\A[a-f0-9]{32}\z') -or ($ReelScope -and $ReelScope -cnotmatch '\A[a-f0-9]{32}\z')) { return $false }
         $Root = [IO.Path]::GetFullPath($Root).TrimEnd([IO.Path]::DirectorySeparatorChar)
         $publications = Join-Path $Root 'storage\private\review-publications'
         foreach ($directory in @($Root, (Join-Path $Root 'storage'), (Join-Path $Root 'storage\private'), $publications)) {
             $item = Get-Item -LiteralPath $directory -Force -ErrorAction Stop
             if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
         }
-        $story = Join-Path $publications ($ReviewId + '-instagram-story.json')
-        $reel = Join-Path $publications ($ReviewId + '-instagram.json')
-        $locks = @(($story + '.lock'), ($story + '.operation.lock'), ($reel + '.lock'), ($reel + '.operation.lock'),
+        $story = Join-Path $publications ($ReviewId + '-instagram-story')
+        $reel = Join-Path $publications ($ReviewId + '-instagram')
+        $storyOperation = $story + $(if ($StoryScope) { '-acct-' + $StoryScope }) + '.json.operation.lock'
+        $reelOperation = $reel + $(if ($ReelScope) { '-acct-' + $ReelScope }) + '.json.operation.lock'
+        $locks = @(($story + '.json.lock'), $storyOperation, ($reel + '.json.lock'), $reelOperation,
             (Join-Path $publications '.publication-stream.lock'), (Join-Path $Root 'storage\private\channels.enc.lock'))
         $existing = @($locks | Where-Object { Test-Path -LiteralPath $_ -ErrorAction Stop })
         if (-not $existing.Count) { return $true }
@@ -48,13 +51,14 @@ namespace Phoenix {
         public static bool Recover(string filename) {
             try {
                 // GENERIC_READ | DELETE, no sharing, OPEN_EXISTING, inspect reparse points.
-                using (SafeFileHandle handle = CreateFileW(filename, 0x80010000, 0, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
+                string canonicalPath = @"\\?\" + Path.GetFullPath(filename);
+                using (SafeFileHandle handle = CreateFileW(canonicalPath, 0x80010000, 0, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
                     if (handle.IsInvalid) return Marshal.GetLastWin32Error() == 2;
                     FileInfo info;
                     if (!GetFileInformationByHandle(handle, out info) || (info.Attributes & 0x410) != 0 || info.Links != 1 || info.SizeHigh != 0 || info.SizeLow > 64) return false;
                     StringBuilder actual = new StringBuilder(32768);
                     uint length = GetFinalPathNameByHandleW(handle, actual, (uint)actual.Capacity, 0);
-                    if (length == 0 || length >= actual.Capacity || !String.Equals(actual.ToString(), @"\\?\" + Path.GetFullPath(filename), StringComparison.OrdinalIgnoreCase)) return false;
+                    if (length == 0 || length >= actual.Capacity || !String.Equals(actual.ToString(), canonicalPath, StringComparison.OrdinalIgnoreCase)) return false;
                     long written = ((long)info.Written.High << 32) | info.Written.Low;
                     if ((DateTime.UtcNow - DateTime.FromFileTimeUtc(written)).TotalSeconds <= 60) return false;
                     byte[] bytes = new byte[64]; uint read;

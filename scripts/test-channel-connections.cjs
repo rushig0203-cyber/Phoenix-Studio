@@ -1001,3 +1001,133 @@ test("a missing upload-monitor vault stops checks with a sanitized message befor
     }
   } finally { fsPromises.stat = originalStat; await channels.disconnectChannel("youtube"); }
 });
+
+test("secondary YouTube consent stays browser-bound and renews only its approved destination", async () => {
+  const origin = "http://localhost:3000";
+  const primaryId = "UC" + "a".repeat(22), secondaryId = "UC" + "b".repeat(22);
+  const primary = await connectFixtureYouTube(`${readonlyScope} ${uploadScope}`, 3600, primaryId);
+  const begin = async slot => {
+    const response = await route.POST(request("youtube", { action: "connect", intent: "upload", slot }), context("youtube"));
+    assert.equal(response.status, 200);
+    const url = new URL((await response.json()).authorizationUrl);
+    const name = slot ? "phoenix-channel-youtube-secondary" : "phoenix-channel-youtube";
+    const cookie = response.cookies.get(name);
+    assert.ok(cookie && cookie.httpOnly);
+    assert.equal(url.searchParams.get("redirect_uri"), origin + "/api/channels/youtube/callback");
+    return { state: url.searchParams.get("state"), cookie };
+  };
+  const finish = (state, cookies, code = "fixture-secondary") => callback.GET(new NextRequest(
+    origin + "/api/channels/youtube/callback?" + new URLSearchParams({ state, code }),
+    { headers: { cookie: cookies.map(({ name, value }) => `${name}=${value}`).join("; ") } },
+  ), context("youtube"));
+  const pendingPrimary = await begin();
+  const pendingSecondary = await begin("secondary");
+  const seen = [];
+  global.fetch = async (url, options) => {
+    if (new URL(url).hostname === "oauth2.googleapis.com") {
+      const grant = options.body.get("grant_type");
+      if (grant === "refresh_token") {
+        const refresh = options.body.get("refresh_token");
+        seen.push(refresh);
+        assert.equal(refresh, "fixture-secondary-refresh");
+        return Response.json({ access_token: "fixture-secondary-renewed", expires_in: 3600 });
+      }
+      const code = options.body.get("code");
+      seen.push(code);
+      assert.ok(options.body.get("code_verifier"));
+      const primaryCode = code !== "fixture-secondary";
+      return Response.json({ access_token: code, refresh_token: "fixture-secondary-refresh",
+        expires_in: primaryCode ? 3600 : 1, scope: `${readonlyScope} ${uploadScope}` });
+    }
+    const isSecondary = options.headers.Authorization === "Bearer fixture-secondary";
+    return Response.json({ items: [{ id: isSecondary ? secondaryId : primaryId,
+      snippet: { title: isSecondary ? "Other channel" : "Primary channel" } }] });
+  };
+  try {
+    const wrong = await finish(pendingSecondary.state, [pendingPrimary.cookie]);
+    assert.match(new URL(wrong.headers.get("location")).searchParams.get("channelError"), /different browser/);
+    assert.deepEqual(seen, []);
+    const connected = await finish(pendingSecondary.state, [pendingPrimary.cookie, pendingSecondary.cookie]);
+    assert.equal(new URL(connected.headers.get("location")).searchParams.get("channelConnected"), "youtube");
+    assert.equal(connected.cookies.get(pendingSecondary.cookie.name).maxAge, 0);
+    assert.equal(connected.cookies.get(pendingPrimary.cookie.name), undefined);
+    const initial = (await channels.listChannels(origin)).filter(channel => channel.platform === "youtube");
+    assert.equal(initial.length, 2);
+    assert.equal(initial[0].connectionRevision, primary.connectionRevision);
+    assert.equal(initial[1].accountId, secondaryId);
+    assert.equal(initial[1].slot, "secondary");
+
+    const acceptedPrimary = await finish(pendingPrimary.state, [pendingPrimary.cookie], "fixture-primary");
+    assert.equal(new URL(acceptedPrimary.headers.get("location")).searchParams.get("channelConnected"), "youtube");
+    const duplicate = await begin("secondary");
+    const denied = await finish(duplicate.state, [duplicate.cookie], "fixture-primary");
+    assert.match(new URL(denied.headers.get("location")).searchParams.get("channelError"), /already connected/);
+    const secondary = await channels.getChannelPublishAccess("youtube", initial[1].connectionRevision);
+    assert.equal(secondary.accountId, secondaryId);
+    assert.equal(secondary.accessToken, "fixture-secondary-renewed");
+    await channels.assertChannelPublishAccessCurrent(secondary);
+    assert.equal((await channels.getChannelPublishAccess("youtube")).accountId, primaryId);
+    const publicStatus = JSON.stringify(await channels.listChannels(origin));
+    assert.ok(!publicStatus.includes("fixture-secondary-renewed") && !publicStatus.includes("fixture-secondary-refresh"));
+
+    const removed = await route.DELETE(new Request(origin + "/api/channels/youtube?slot=secondary", { method: "DELETE", headers: { origin } }), context("youtube"));
+    assert.equal(removed.status, 200);
+    assert.deepEqual((await removed.json()).channels.filter(channel => channel.platform === "youtube").map(channel => channel.accountId), [primaryId]);
+    await assert.rejects(channels.assertChannelPublishAccessCurrent(secondary), /changed or disconnected/);
+    await assert.rejects(channels.getChannelPublishAccess("youtube", secondary.connectionRevision), /connected account changed/);
+    assert.equal((await channels.getChannelPublishAccess("youtube")).accountId, primaryId);
+  } finally {
+    await channels.disconnectChannel("youtube", "secondary");
+    await channels.disconnectChannel("youtube");
+  }
+});
+
+test("secondary Instagram verification and publishing use only the selected Page", async () => {
+  const origin = "http://localhost:3000", secondaryPage = "5555550000000002", secondaryId = "17841400000000002";
+  const secondaryToken = "EAA_fixture_secondary_page_123456789", duplicateToken = "IGAA_fixture_secondary_duplicate_123456789";
+  const posts = (body) => route.POST(request("instagram", body), context("instagram"));
+  const pagesChecked = [];
+  global.fetch = async (url, options) => {
+    const endpoint = new URL(url), page = endpoint.pathname.split("/").at(-1);
+    const auth = options.headers.Authorization;
+    if (endpoint.hostname === "graph.instagram.com" && auth === "Bearer " + duplicateToken) {
+      return Response.json({ user_id: "17841400000999999", username: "EXPLICIT_PAGE_IG" });
+    }
+    if (page === "permissions") return fixturePermissionResponse();
+    assert.equal(endpoint.hostname, "graph.facebook.com");
+    const isSecondary = auth === "Bearer " + secondaryToken;
+    assert.equal(page, isSecondary ? secondaryPage : fixturePageId);
+    pagesChecked.push(page);
+    return Response.json(isSecondary ? { id: secondaryPage, instagram_business_account: { id: secondaryId, username: "second_professional_ig" } } : fixtureLinkedPage());
+  };
+  try {
+    const first = await posts({ action: "instagram-token", accessToken: fbToken, pageId: fixturePageId });
+    assert.equal(first.status, 200);
+    const firstStatus = (await first.json()).channels.find(channel => channel.platform === "instagram");
+    const second = await posts({ action: "instagram-token", slot: "secondary", accessToken: secondaryToken, pageId: secondaryPage });
+    assert.equal(second.status, 200);
+    const current = (await second.json()).channels.filter(channel => channel.platform === "instagram");
+    assert.equal(current.length, 2);
+    assert.equal(current[0].connectionRevision, firstStatus.connectionRevision);
+    assert.equal(current[1].accountId, secondaryId);
+    assert.equal(current[1].slot, "secondary");
+    const duplicate = await posts({ action: "instagram-token", slot: "secondary", accessToken: duplicateToken });
+    assert.equal(duplicate.status, 400);
+    assert.match((await duplicate.json()).error, /already connected/);
+    const verified = await posts({ action: "verify", slot: "secondary" });
+    assert.equal(verified.status, 200);
+    assert.deepEqual(pagesChecked, [fixturePageId, secondaryPage, secondaryPage]);
+    const access = await channels.getChannelPublishAccess("instagram", current[1].connectionRevision);
+    assert.deepEqual([access.accountId, access.accessToken], [secondaryId, secondaryToken]);
+    await channels.assertChannelPublishAccessCurrent(access);
+    assert.equal((await channels.getChannelPublishAccess("instagram")).accountId, fixtureInstagramId);
+    const invalid = await route.DELETE(new Request(origin + "/api/channels/instagram?slot=unknown", { method: "DELETE", headers: { origin } }), context("instagram"));
+    assert.equal(invalid.status, 400);
+    await channels.disconnectChannel("instagram", "secondary");
+    await assert.rejects(channels.assertChannelPublishAccessCurrent(access), /changed or disconnected/);
+    assert.equal((await channels.getChannelPublishAccess("instagram")).accountId, fixtureInstagramId);
+  } finally {
+    await channels.disconnectChannel("instagram", "secondary");
+    await channels.disconnectChannel("instagram");
+  }
+});

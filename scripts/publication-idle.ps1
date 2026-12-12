@@ -1,5 +1,9 @@
 # Exception for an untouched matching Story whose Reel is stopped.
 # Only old locks with proved exited owners can recover; saved records stay unchanged.
+function Test-PhoenixPublicationPreferenceFile([string]$Name) {
+    return $Name -match '\Ainstagram-(?:posting-defaults|story-business)(?:-acct-[a-f0-9]{32})?\.json\z'
+}
+
 function Get-PhoenixPublicationGuardDigest([byte[]]$Bytes) {
     $hash = [Security.Cryptography.SHA256]::Create()
     try { return [BitConverter]::ToString($hash.ComputeHash($Bytes)).Replace('-', '') }
@@ -90,11 +94,28 @@ function Test-PhoenixStoppedDependentStory([string]$Root, [string]$Filename) {
         if ($story.queuedAt -isnot [long] -and $story.queuedAt -isnot [int]) { return $false }
         $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
         if ($story.queuedAt -le 0 -or $now - $story.queuedAt -lt 30000) { return $false }
+        if ($story.accountId -isnot [string] -or -not $story.accountId -or $story.accountId.Length -gt 200) { return $false }
+        $scope = (Get-PhoenixPublicationGuardDigest ([Text.Encoding]::UTF8.GetBytes($story.accountId))).Substring(0, 32).ToLowerInvariant()
+        if ($story.PSObject.Properties['scope'] -and ($story.scope -isnot [string] -or $story.scope -cne $scope)) { return $false }
         $publications = Join-Path $Root 'storage\private\review-publications'
-        $storyPath = Join-Path $publications ($story.reviewId + '-instagram-story.json')
+        $storyBase = Join-Path $publications ($story.reviewId + '-instagram-story')
+        $storyPath = $storyBase + $(if ($story.scope) { '-acct-' + $scope }) + '.json'
         if (-not [string]::Equals([IO.Path]::GetFullPath($Filename), [IO.Path]::GetFullPath($storyPath), [StringComparison]::OrdinalIgnoreCase)) { return $false }
-        $parentPath = Join-Path $publications ($story.reviewId + '-instagram.json')
-        $parentSnapshot = Read-PhoenixPublicationGuardRecord $parentPath
+        $parentBase = Join-Path $publications ($story.reviewId + '-instagram')
+        $parentPath = $parentBase + '.json'
+        $parentSnapshot = $null
+        $parentScope = $null
+        if (Test-Path -LiteralPath $parentPath -ErrorAction Stop) {
+            $legacy = Read-PhoenixPublicationGuardRecord $parentPath
+            if ($legacy.record.accountId -isnot [string] -or -not $legacy.record.accountId -or $legacy.record.PSObject.Properties['scope']) { return $false }
+            if ($legacy.record.accountId -ceq $story.accountId) { $parentSnapshot = $legacy }
+        }
+        if ($null -eq $parentSnapshot) {
+            $parentScope = $scope
+            $parentPath = $parentBase + '-acct-' + $parentScope + '.json'
+            $parentSnapshot = Read-PhoenixPublicationGuardRecord $parentPath
+            if ($parentSnapshot.record.scope -isnot [string] -or $parentSnapshot.record.scope -cne $parentScope) { return $false }
+        }
         $parent = $parentSnapshot.record
         if ($parent.version -ne 1 -or $parent.id -cne $story.parentReelId -or $parent.reviewId -cne $story.reviewId -or $parent.platform -cne 'instagram' -or
             $null -ne $parent.kind -or $null -ne $parent.parentReelId -or $null -ne $parent.standaloneStory -or $null -ne $parent.detachedFromReelId -or
@@ -123,11 +144,11 @@ function Test-PhoenixStoppedDependentStory([string]$Root, [string]$Filename) {
             -not (Test-PhoenixPublicationGuardNumber $parent.totalBytes -Integer) -or $story.totalBytes -ne $story.fingerprint.size -or $parent.totalBytes -ne $story.totalBytes -or
             $parent.bytesUploaded -gt $parent.totalBytes) { return $false }
         $vaultPath = Join-Path $Root 'storage\private\channels.enc'
-        $locks = @(($storyPath + '.lock'), ($storyPath + '.operation.lock'), ($parentPath + '.lock'), ($parentPath + '.operation.lock'),
+        $locks = @(($storyBase + '.json.lock'), ($storyPath + '.operation.lock'), ($parentBase + '.json.lock'), ($parentPath + '.operation.lock'),
             (Join-Path $publications '.publication-stream.lock'), ($vaultPath + '.lock'))
         if (-not (Test-PhoenixPublicationGuardLocksClear $locks)) {
             . (Join-Path $PSScriptRoot 'recover-publication-locks.ps1')
-            if (-not (Repair-PhoenixAbandonedPublicationLocks $Root $story.reviewId) -or -not (Test-PhoenixPublicationGuardLocksClear $locks)) { return $false }
+            if (-not (Repair-PhoenixAbandonedPublicationLocks $Root $story.reviewId $story.scope $parentScope) -or -not (Test-PhoenixPublicationGuardLocksClear $locks)) { return $false }
         }
         $vaultBefore = Get-PhoenixPublicationGuardVaultHash $vaultPath
         $sessionIds = @(Get-PhoenixPublicationUploadSessionIds $Root)

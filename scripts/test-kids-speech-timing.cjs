@@ -93,6 +93,9 @@ test('book exports use measured Windows speech without loading VoiceStudio or th
     },async()=>{});
     const bookDir=path.dirname(result.file);
     assert.equal(result.visualMode,'book-illustrations');
+    const captionStyle=fs.readFileSync(path.join(bookDir,'captions.ass'),'utf8').split(/\r?\n/).find(line=>line.startsWith('Style: Caption,')).split(',');
+    assert.equal(captionStyle[15],'1','Book subtitles use a letter outline instead of a rectangle');
+    assert.match(captionStyle[6],/^&HFF/i,'Subtitle backdrop is fully transparent');
     assert.equal(requests,5,'The rejected shot and a near duplicate are each remade once');
     assert.equal(verdicts,4);
     const bookTiming=JSON.parse(fs.readFileSync(path.join(bookDir,'audio-timing.json'),'utf8'));

@@ -62,7 +62,7 @@ export default function PostingProgress({ children }: { children: React.ReactNod
     version.current++;
     let next = jobsRef.current;
     for (const fresh of saved) {
-      const current = next.find(job => job.reviewId === fresh.reviewId && job.platform === fresh.platform && job.kind === fresh.kind);
+      const current = next.find(job => job.id === fresh.id);
       if (current && Date.parse(current.updatedAt) > Date.parse(fresh.updatedAt)) continue;
       const companion = current?.companionStory;
       const retainCompanion = companion && current?.id === fresh.id && !fresh.companionStoryDetached
@@ -113,7 +113,7 @@ export default function PostingProgress({ children }: { children: React.ReactNod
         if (!abort.signal.aborted && started === version.current) {
           const partial = data.limited || data.inspectionIssue;
           completeSnapshot = !partial;
-          const next = partial ? [...jobsRef.current.filter(job => !data.jobs.some((fresh: ReviewPublishJob) => fresh.reviewId === job.reviewId)), ...data.jobs] : data.jobs;
+          const next = partial ? [...jobsRef.current.filter(job => !data.jobs.some((fresh: ReviewPublishJob) => fresh.id === job.id)), ...data.jobs] : data.jobs;
           update(next);
           setTitles(current => ({ ...current, ...data.titles }));
           setError(partial ? "Some saved upload records could not be checked. Open the video's posting tools to inspect them." : "");

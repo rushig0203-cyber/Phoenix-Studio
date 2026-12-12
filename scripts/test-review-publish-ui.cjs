@@ -292,6 +292,106 @@ function uiHarness(options = {}) {
   return h;
 }
 
+test('each YouTube channel keeps its own upload and a final Post uses only the selected channel', async t => {
+  const primary = channel('youtube', { name: 'First channel' });
+  const secondary = channel('youtube', { slot: 'secondary', name: 'Second channel', accountId: 'other-youtube', destinationKey: 'second-youtube-key', connectionRevision: 'revision-second' });
+  const jobs = [job({ id: 'first-youtube', accountId: primary.accountId, accountName: primary.name })];
+  const h = uiHarness({ channels: [primary, secondary], jobs, post(request) {
+    const body = JSON.parse(request.body);
+    assert.equal(body.connectionRevision, secondary.connectionRevision);
+    assert.equal(body.platform, 'youtube');
+    assert.equal(body.confirm, true);
+    const accepted = job({ id: 'second-youtube', destinationKey: secondary.destinationKey, accountName: secondary.name, status: 'QUEUED', detail: 'Second channel is queued.' });
+    jobs.push(accepted);
+    return response({ job: accepted });
+  } });
+  t.after(() => h.unmount());
+  h.choose('Upload to YouTube'); await h.flush();
+  assert.match(h.text, /First channel · primary channel · Done/);
+  assert.equal(h.form(), undefined, 'A finished upload blocks duplicates only on its own channel');
+  h.change(h.control('Posting account', 'select'), secondary.accountId); await h.flush();
+  assert.match(h.text, /Destination: Second channel/);
+  assert.equal(h.posts.length, 0, 'Selecting a different channel does not publish');
+  h.submit(); await h.flush();
+  assert.match(h.text, /Second channel is queued/);
+  assert.match(h.text, /First channel · primary channel · Done/);
+  assert.equal(h.progress('youtube').props['aria-description'], 'Second channel · Queued');
+  h.change(h.control('Posting account', 'select'), primary.accountId); await h.flush();
+  assert.doesNotMatch(h.text, /Second channel is queued/);
+  assert.match(h.text, /Second channel · second channel · Queued/);
+  assert.equal(h.posts.length, 1);
+});
+
+test('switching Instagram accounts clears the previous account Story choice and reads options for the selected revision', async t => {
+  const primary = channel('instagram');
+  const secondary = channel('instagram', { slot: 'secondary', name: '@second_instagram', accountId: 'other-ig', connectionRevision: 'revision-other-ig' });
+  const h = uiHarness({
+    channels: [primary, secondary], story: { ready: true, reason: 'Business confirmed.' },
+    post: () => response({ job: job({ platform: 'instagram', accountId: secondary.accountId, accountName: secondary.name }) }),
+  });
+  t.after(() => h.unmount());
+  h.choose('Post to Instagram'); await h.flush();
+  h.change(h.control('Also publish one matching Story', 'input'), true); await h.flush();
+  const oldForm = h.form();
+  h.change(h.control('Posting account', 'select'), secondary.accountId); await h.flush();
+  h.submit(oldForm); await h.flush();
+  assert.equal(h.posts.length, 0, 'A retained submit handler cannot route an old approval to another account');
+  assert.match(h.text, /Destination: @second_instagram/);
+  assert.equal(h.control('Also publish one matching Story', 'input').props.checked, false);
+  assert.ok(h.requests.some(request => request.url.includes('?check=story&connectionRevision=revision-other-ig')));
+  assert.ok(h.requests.some(request => request.url.includes('?check=posting-defaults&connectionRevision=revision-other-ig')));
+  h.submit(); await h.flush();
+  assert.equal(h.posts.length, 1);
+  const body = JSON.parse(h.posts[0].body);
+  assert.equal(body.connectionRevision, 'revision-other-ig');
+  assert.equal(body.companionStory, false);
+});
+
+test('a removed second channel cannot silently fall back to the primary account', async t => {
+  const primary = channel('youtube');
+  const secondary = channel('youtube', { slot: 'secondary', name: 'Removed channel', accountId: 'removed-youtube', connectionRevision: 'revision-removed' });
+  const channels = [primary, secondary];
+  const h = uiHarness({ channels }); t.after(() => h.unmount());
+  h.choose('Upload to YouTube'); await h.flush();
+  h.change(h.control('Posting account', 'select'), secondary.accountId); await h.flush();
+  channels.pop();
+  h.click('Check status'); await h.flush();
+  assert.equal(h.control('Posting account', 'select').props.value, '');
+  assert.equal(h.button('Post to YouTube').props.disabled, true);
+  h.submit(); await h.flush();
+  assert.equal(h.posts.length, 0);
+});
+
+test('a primary channel that needs attention remains the default until the second is chosen', async t => {
+  const primary = channel('youtube', { connected: false, publishReady: false, state: 'needs_attention', publishReason: 'Reconnect First channel.' });
+  const secondary = channel('youtube', { slot: 'secondary', name: 'Ready second channel', accountId: 'ready-youtube', connectionRevision: 'revision-ready' });
+  const h = uiHarness({ channels: [primary, secondary], finalReview: true }); t.after(() => h.unmount());
+  await h.flush();
+  assert.equal(h.control('Posting account', 'select').props.value, primary.accountId);
+  assert.equal(h.button('Post to YouTube').props.disabled, true);
+  h.submit(); await h.flush();
+  assert.equal(h.posts.length, 0);
+  h.change(h.control('Posting account', 'select'), secondary.accountId); await h.flush();
+  assert.match(h.text, /Destination: Ready second channel/);
+  assert.equal(h.button('Post to YouTube').props.disabled, false);
+});
+
+test('same-name YouTube channels have distinct labels and values', async t => {
+  const primary = channel('youtube', { name: 'Bite Map' });
+  const secondary = channel('youtube', { name: 'Bite Map', slot: 'secondary', accountId: 'another-youtube', connectionRevision: 'another-revision' });
+  const h = uiHarness({ channels: [primary, secondary], finalReview: true }); t.after(() => h.unmount());
+  await h.flush();
+  const select = h.control('Posting account', 'select');
+  const options = nodes(select).filter(node => node.type === 'option');
+  assert.deepEqual(options.map(option => [option.props.value, text(option)]), [
+    [primary.accountId, 'Bite Map · primary channel'],
+    [secondary.accountId, 'Bite Map · second channel'],
+  ]);
+  h.change(select, secondary.accountId); await h.flush();
+  assert.match(h.text, /Destination: Bite Map · second channel/);
+  assert.equal(h.posts.length, 0);
+});
+
 test('Instagram, Facebook and YouTube remain independent rows with retained drafts and saved upload progress', async t => {
   const instagramJob = job({ id: 'saved-instagram', platform: 'instagram', status: 'FAILED', percent: 0, canRevise: true,
     caption: 'Saved Instagram caption #One', detail: 'Instagram request stopped before transfer.' });

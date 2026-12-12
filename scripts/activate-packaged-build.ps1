@@ -26,7 +26,7 @@ function Assert-PhoenixInstallIdle {
     $reviews = @(Read-PhoenixInstallState (Join-Path $review 'index.json') -Array)
     if (@($reviews | Where-Object { -not $_.trashedAt -and $_.quality.postingAnalysis.status -eq 'ANALYZING' }).Count) { throw 'Caption analysis is active; no release was changed.' }
     foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path $phoenixRoot 'storage\private\review-publications') -Filter '*.json' -File -ErrorAction SilentlyContinue)) {
-        if ($file.Name -in @('instagram-posting-defaults.json','instagram-story-business.json')) { continue }
+        if (Test-PhoenixPublicationPreferenceFile $file.Name) { continue }
         $records = @(Read-PhoenixInstallState $file.FullName)
         if ($records.Count -ne 1 -or $records[0].status -isnot [string] -or $records[0].status -notin @('QUEUED','UPLOADING','PROCESSING','COMPLETE','FAILED','NEEDS_CHECK')) { throw 'Cannot safely verify saved upload state; no release was changed.' }
         if ($records[0].status -eq 'QUEUED' -and (Test-PhoenixStoppedDependentStory $phoenixRoot $file.FullName)) { continue }

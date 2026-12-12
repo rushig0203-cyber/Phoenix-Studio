@@ -65,6 +65,20 @@ test('destination slots deduplicate companion Stories and merge independent revi
   assert.equal(helpers.postingDestinations(jobs).length, 4);
 });
 
+test('multiple accounts on one platform keep independent progress and matching Stories', () => {
+  const first = upload({ accountId: 'first-account', destinationKey: 'first-key', accountName: 'First account' });
+  const second = upload({ id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', destinationKey: 'second-key', accountName: 'Second account' });
+  const combined = helpers.mergePostingJob([first], second);
+  assert.equal(helpers.postingDestinations(combined).length, 2);
+  assert.ok(combined.some(job => job.id === first.id));
+  const firstReel = { ...first, platform: 'instagram' };
+  const secondReel = { ...second, platform: 'instagram' };
+  const story = { ...secondReel, id: 'ffffffff-ffff-4fff-8fff-ffffffffffff', kind: 'story' };
+  const withStory = helpers.mergePostingJob([firstReel, secondReel], story);
+  assert.equal(withStory.find(job => job.id === firstReel.id).companionStory, undefined);
+  assert.equal(withStory.find(job => job.id === secondReel.id).companionStory.id, story.id);
+});
+
 test('stopped destinations do not inflate remaining work or dilute measured transfer progress', () => {
   const live = upload({ bytesUploaded: 400 });
   const failed = upload({ id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', platform: 'instagram', status: 'FAILED', bytesUploaded: 0 });
@@ -186,6 +200,17 @@ test('known idle scans drop to once a minute, newly accepted work wakes fast pol
   assert.equal(delay(), 60_000);
   assert.equal(h.shared.jobs[0].status, 'COMPLETE');
   assert.equal(nodes(h.tree).some(node => node.props['data-posting-dock']), false);
+});
+
+test('opening a video updates each posting account against its own last observation', async t => {
+  const first = upload({ destinationKey: 'first-key', updatedAt: '2026-11-23T00:00:05Z' });
+  const second = upload({ id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', destinationKey: 'second-key', updatedAt: '2026-11-23T00:00:01Z' });
+  const h = harness({ jobs: [first, second] });
+  t.after(() => h.unmount()); await h.flush();
+  h.shared.observe({ id: reviewId, title: 'Fixture video' }, [{ ...second, status: 'PROCESSING', updatedAt: '2026-11-23T00:00:02Z' }]);
+  await h.flush();
+  assert.equal(h.shared.jobs.find(job => job.id === first.id).status, first.status);
+  assert.equal(h.shared.jobs.find(job => job.id === second.id).status, 'PROCESSING');
 });
 
 test('an incomplete idle snapshot retries promptly and waking the tab checks for work immediately', async t => {

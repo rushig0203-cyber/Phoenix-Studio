@@ -685,7 +685,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding
-Style: Caption,${font},${fontSize},&H00FFFFFF,&H000000FF,&H00152A3A,&H90000000,-1,0,0,0,100,100,0,0,3,2,0,${bottom ? 2 : 8},42,42,${verticalMargin},1
+Style: Caption,${font},${fontSize},&H00FFFFFF,&H000000FF,&H00151B25,&HFF000000,-1,0,0,0,100,100,0,0,1,2,0,${bottom ? 2 : 8},42,42,${verticalMargin},1
 
 [Events]
 Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text

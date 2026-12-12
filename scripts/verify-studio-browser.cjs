@@ -25,6 +25,8 @@ const file = {
 const channels = ['instagram', 'youtube', 'facebook'].map(platform => ({ platform, configured: true, connected: true,
   state: 'connected', oauthAvailable: false, name: platform === 'instagram' ? '@fixture_wildlife' : `Fixture ${platform} channel`,
   accountId: `fixture-${platform}`, connectionRevision: `fixture-${platform}-revision`, publishReady: true, verifiedAt: date }));
+channels.push({ ...channels.find(channel => channel.platform === 'youtube'), slot: 'secondary', name: 'Fixture second YouTube channel',
+  accountId: 'fixture-second-youtube', connectionRevision: 'fixture-second-youtube-revision' });
 const poster = '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" fill="#aebfba"/><circle cx="480" cy="78" r="36" fill="#ead6aa"/><path d="M0 230Q160 80 330 235T640 200V360H0Z" fill="#657f78"/><path d="M0 290Q200 180 360 300T640 250V360H0Z" fill="#354e50"/><path d="M230 360Q390 290 330 230Q500 300 450 360" fill="#a7c2c7"/></svg>';
 
 function checkFixtures() {
@@ -455,6 +457,12 @@ async function run() {
     await destinations.getByRole('button', { name: 'YouTube', exact: true }).click();
     const youtube = dialog.getByRole('region', { name: 'YouTube upload confirmation', exact: true });
     await youtube.waitFor();
+    const youtubeAccount = youtube.getByLabel('Posting account');
+    await youtubeAccount.waitFor();
+    verify('Final review defaults to the existing YouTube channel', await youtubeAccount.inputValue() === 'fixture-youtube');
+    await youtubeAccount.selectOption('fixture-second-youtube');
+    await youtube.getByText('Destination: Fixture second YouTube channel · second channel.', { exact: true }).waitFor();
+    verify('Final review can select the second YouTube channel independently', await youtubeAccount.inputValue() === 'fixture-second-youtube');
     verify('New YouTube uploads visibly default to public before final approval', /\bpublic\b/.test(await youtube.locator('[data-posting-summary]').innerText()));
     verify('Instagram Facebook and YouTube remain in one posting area together', await dialog.locator('[data-posting-panel]').count() === 1
       && await dialog.locator('[data-posting-destinations] > [data-posting-destination]').count() === 3
