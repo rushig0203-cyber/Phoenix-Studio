@@ -42,6 +42,8 @@ class TestMeasuredNarration(unittest.TestCase):
             captions = [(1.118, 1.294, "The path."), (62.118, 62.294, "The trees.")]
             renderer.save_caption_cues(captions, filename)
             self.assertEqual(renderer.subtitle_cues(filename), captions)
+            # The renderer's SRT reader commits a cue at its terminating blank line.
+            self.assertTrue(filename.read_text(encoding="utf-8").endswith("The trees.\n\n"))
 
     def test_real_single_thread_decoder_keeps_measured_pcm_pauses_and_ending(self):
         project = Path(__file__).resolve().parent.parent

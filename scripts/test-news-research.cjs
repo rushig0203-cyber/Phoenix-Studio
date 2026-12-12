@@ -103,6 +103,8 @@ test('news pacing retains the development and ending while rejecting padding', (
   const opener = 'A jar of gold turned up in German woods, BBC News reports.';
   const context = 'A family handed the jewellery to the police. Visuals are illustrative.';
   const ending = 'After six months without a claim, the children can keep the gold.';
+  assert.match(news.newsNarrationPacingIssue([opener, 'The gold was valued at €28,520.', context, ending.replace('the gold.', 'the gold worth 28,520 euros.')].join(' ')), /same valuation once/);
+  assert.equal(news.newsNarrationPacingIssue([opener, context, ending.replace('the gold.', 'the gold worth €28,520.')].join(' ')), null);
   assert.equal(news.newsNarrationPacingIssue([opener, context, ending].join(' ')), null);
   assert.match(news.newsNarrationPacingIssue(['According to BBC News, a jar of gold turned up in German woods.', context, ending].join(' ')), /Start with the concrete/);
   assert.match(news.newsNarrationPacingIssue([opener, 'Police opened a six-month search.', context, ending].join(' ')), /time window once/);

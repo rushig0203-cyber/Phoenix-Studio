@@ -1248,7 +1248,7 @@ index 0000000..98ac3a2
 +        return f"{hours:02}:{minutes:02}:{seconds:02},{milliseconds:03}"
 +
 +    text = "\n\n".join(f"{index}\n{timestamp(start)} --> {timestamp(end)}\n{content}"
-+                       for index, (start, end, content) in enumerate(captions, 1)) + "\n"
++                       for index, (start, end, content) in enumerate(captions, 1)) + "\n\n"
 +    temporary = None
 +    try:
 +        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=destination.parent,
