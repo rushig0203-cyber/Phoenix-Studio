@@ -105,8 +105,9 @@ test('news pacing retains the development and ending while rejecting padding', (
   const ending = 'After six months without a claim, the children can keep the gold.';
   assert.equal(news.newsNarrationPacingIssue([opener, context, ending].join(' ')), null);
   assert.match(news.newsNarrationPacingIssue(['According to BBC News, a jar of gold turned up in German woods.', context, ending].join(' ')), /Start with the concrete/);
-  assert.match(news.newsNarrationPacingIssue([opener, 'Police spent six months searching for an owner.', context, ending].join(' ')), /time window once/);
+  assert.match(news.newsNarrationPacingIssue([opener, 'Police opened a six-month search.', context, ending].join(' ')), /time window once/);
   assert.match(news.newsNarrationPacingIssue([opener, context.repeat(12), ending].join(' ')), /Cut repeated facts/);
+  assert.match(news.newsNarrationPacingIssue(['A jar of gold turned up in German woods, BBC News reports, and it was turned over to police before the children were allowed to keep it.', context, ending].join(' ')), /22 words/);
 });
 
 test('a spoken illustration notice stays beside the report rather than getting a filler shot', async () => {
@@ -125,6 +126,7 @@ test('news money checks reject changed amounts, unsupported spoken values and ch
   assert.equal(news.newsMoneyIssue('Children can keep the jewellery worth €28,520.', research), null);
   assert.equal(news.newsMoneyIssue('The fund was worth 2.5 million pounds.', research), null);
   assert.equal(news.newsMoneyIssue('The children can keep the jewellery.', research), null);
+  assert.match(news.newsMoneyIssue('The jewellery was worth €28,500.', research), /do not match/);
   assert.match(news.newsMoneyIssue('The children can keep the jewellery worth €58,500.', research), /do not match/);
   assert.match(news.newsMoneyIssue('The children can keep the jewellery worth fifty-eight thousand euros.', research), /source-backed digits/);
   assert.match(news.newsMoneyIssue('The children can keep the jewellery worth $28,500.', research), /do not match/);

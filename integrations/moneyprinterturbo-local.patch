@@ -620,10 +620,10 @@ index 2176fa1..2fc193a 100644
                  return _FakeVideoClip(end_time - start_time)
 diff --git a/app/services/phoenix_storyboard.py b/app/services/phoenix_storyboard.py
 new file mode 100644
-index 0000000..505ed9d
+index 0000000..98ac3a2
 --- /dev/null
 +++ b/app/services/phoenix_storyboard.py
-@@ -0,0 +1,1182 @@
+@@ -0,0 +1,1185 @@
 +"""Narration-timed approved stock and explicit original editorial illustrations."""
 +
 +import hashlib
@@ -809,7 +809,7 @@ index 0000000..505ed9d
 +    for i in range(5):
 +        line((300+i*22, -340, 300+i*22, -250), pale, 3)
 +    if subject == "documents" and re.search(r"\b(?:jewell?ery|gold\s+(?:rings?|bracelets?|necklaces?)|jar\s+(?:of|full of|with)\s+gold)\b", narration, re.I):
-+        woodland = re.search(r"\b(?:woods|woodland|forest|buried)\b", narration, re.I)
++        woodland = re.search(r"\b(?:woods|wooded|woodland|forest|buried)\b", narration, re.I)
 +        handover = re.search(r"\b(?:police|handed|search|owner|claim\w*)\b", narration, re.I) and not re.search(r"\bkeep\b", narration, re.I)
 +        has_jar = re.search(r"\bjar\b", narration, re.I)
 +        dark, amber, glint = "#091C24", "#DC922F", "#FFDE8E"
@@ -835,6 +835,9 @@ index 0000000..505ed9d
 +            for index in range(10):
 +                x, y = (index*125 % 880)-440, 275+(index*47 % 180)
 +                line((x, y, x+35, y-8), "#526048", 5)
++            if not has_jar:
++                for x, y, size in ((-155, 115, 116), (125, 186, 132), (-40, 247, 105)):
++                    gold_ring(x, y, size, "#163331")
 +        elif handover:
 +            ellipse((-365, -340, 365, 350), "#294862")
 +            rect((-350, -230, 350, 240), "#112B40", "#85A4B3", radius=44)

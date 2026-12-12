@@ -62,7 +62,7 @@ class TestEditorialIllustrations(unittest.TestCase):
 
     def test_jewellery_context_changes_from_discovery_to_handover_and_payoff(self):
         from PIL import Image
-        scenes = ["A jar of gold turned up in the woods.", "The family handed the jewellery to police.",
+        scenes = ["Gold jewellery turned up in a wooded area.", "The family handed the jewellery to police.",
                   "The children can keep the gold jewellery."]
         colors, digests = set(), set()
         with tempfile.TemporaryDirectory(prefix="phoenix-illustrated-news-") as temporary:
