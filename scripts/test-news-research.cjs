@@ -119,3 +119,13 @@ test('a spoken illustration notice stays beside the report rather than getting a
   assert.equal(beats.length, 2);
   assert.match(beats[0].narration, /Visuals are illustrative/);
 });
+
+test('news money checks reject changed amounts, unsupported spoken values and changed currency', () => {
+  const research = { title: 'Children find jewellery worth €28,500', summary: 'The family reported the find.', text: 'Authorities later put the value at 28,520 euros. The fund was worth £2.5 million.' };
+  assert.equal(news.newsMoneyIssue('Children can keep the jewellery worth €28,520.', research), null);
+  assert.equal(news.newsMoneyIssue('The fund was worth 2.5 million pounds.', research), null);
+  assert.equal(news.newsMoneyIssue('The children can keep the jewellery.', research), null);
+  assert.match(news.newsMoneyIssue('The children can keep the jewellery worth €58,500.', research), /do not match/);
+  assert.match(news.newsMoneyIssue('The children can keep the jewellery worth fifty-eight thousand euros.', research), /source-backed digits/);
+  assert.match(news.newsMoneyIssue('The children can keep the jewellery worth $28,500.', research), /do not match/);
+});

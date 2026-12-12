@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { stockNarrationError, stockScriptWordRange, stockScriptTargetWords } from "./stockBrief";
 import { generateWritingModel, withWritingSession, writingModelIdentity, isWritingWaitError } from "./writingModel";
-import { NEWS_REPORT_WORDS, newsNarrationPacingIssue, newsWritingContext, type NewsResearch } from "./newsResearch";
+import { NEWS_REPORT_WORDS, newsMoneyIssue, newsNarrationPacingIssue, newsWritingContext, type NewsResearch } from "./newsResearch";
 import { CREATIVE_DIRECTION_VERSION, STOCK_TOPIC_DIRECTION_VERSION, stockNarrationDirection, stockProductionNarrationIssue, stockTopicDirection } from "./creativeDirection";
 import { WritingOutputValidationError } from "./groqWriter";
 import { hasNewsVisualDisclosure } from "./newsVisualPolicy";
@@ -13,7 +13,7 @@ export type EditorialReview = { version: number; fingerprint: string; revised: b
 export type EditorialCheckpoint = { version: 1; fingerprint: string; script: string; phase: "initial-review" | "rewrite" | "length-correction" | "final-review"; revised: boolean; issues?: string[]; reviewCorrection?: string };
 type Brief = { topic: string; duration: number; autoDuration?: boolean; generatedNature?: boolean; script: string; scriptOrigin?: "owner" | "local-model"; scriptApproved?: boolean; creationType?: string; editorial?: EditorialReview; editorialAttempts?: EditorialAttempt[]; editorialCheckpoint?: EditorialCheckpoint; feedbackRevision?: string; briefInstructions?: string; guidanceRules?: string[]; research?: NewsResearch };
 const criteria = ["topicAnswer", "directOpening", "consistentFacts", "causalOrder", "specificTakeaway", "filmableActions"] as const;
-export const editorialFingerprint = (input: Brief) => createHash("sha256").update(JSON.stringify([EDITORIAL_VERSION, CREATIVE_DIRECTION_VERSION, writingModelIdentity(), input.feedbackRevision || "", input.briefInstructions || "", input.guidanceRules || [], input.creationType, input.topic, input.duration, input.script, input.research, ...(input.creationType === "children-story" ? [] : [STOCK_TOPIC_DIRECTION_VERSION]), ...(input.autoDuration ? ["natural-duration-v1"] : []), ...(input.research && input.autoDuration ? ["concise-news-v1"] : [])])).digest("hex");
+export const editorialFingerprint = (input: Brief) => createHash("sha256").update(JSON.stringify([EDITORIAL_VERSION, CREATIVE_DIRECTION_VERSION, writingModelIdentity(), input.feedbackRevision || "", input.briefInstructions || "", input.guidanceRules || [], input.creationType, input.topic, input.duration, input.script, input.research, ...(input.creationType === "children-story" ? [] : [STOCK_TOPIC_DIRECTION_VERSION]), ...(input.autoDuration ? ["natural-duration-v1"] : []), ...(input.research && input.autoDuration ? ["concise-news-v2"] : [])])).digest("hex");
 const fingerprint = editorialFingerprint;
 class EditorialResponseError extends Error {}
 const limitNatureNarration = (input: Brief) => input.generatedNature && input.scriptOrigin === "local-model" && !input.scriptApproved;
@@ -99,6 +99,8 @@ function localFindings(input: Brief, retained: EditorialFinding[]) {
   const lengthError = stockNarrationError(input.script, input.duration, false, input.autoDuration, limitNatureNarration(input));
   if (lengthError) findings.push({ criterion: "completeLength", passed: false, evidence: "", reason: lengthError, severity: "blocker" });
   if (input.research) {
+    const moneyIssue = newsMoneyIssue(input.script, input.research);
+    if (moneyIssue) findings.push({ criterion: "newsMoney", passed: false, evidence: "", reason: moneyIssue, severity: "blocker" });
     const pacingIssue = input.autoDuration && newsNarrationPacingIssue(input.script);
     if (pacingIssue) findings.push({ criterion: "newsPacing", passed: false, evidence: "", reason: pacingIssue, severity: "blocker" });
     if (!/BBC News/i.test(input.script)) findings.push({ criterion: "newsAttribution", passed: false, evidence: "", reason: "Attribute this report to BBC News in the narration; do not present it as independently verified reporting.", severity: "blocker" });
@@ -206,7 +208,7 @@ export async function editStockNarration(input: Brief, onStage: (stage: string) 
     if (checkpoint?.phase === "length-correction") {
     const conciseNews = input.research && input.autoDuration;
     const range = conciseNews ? NEWS_REPORT_WORDS : stockScriptWordRange(input.duration, false, input.autoDuration, limitNatureNarration(input));
-    const lengthIssue = (conciseNews ? newsNarrationPacingIssue(script) : null) || stockNarrationError(script, input.duration, false, input.autoDuration, limitNatureNarration(input));
+    const lengthIssue = (input.research ? newsMoneyIssue(script, input.research) : null) || (conciseNews ? newsNarrationPacingIssue(script) : null) || stockNarrationError(script, input.duration, false, input.autoDuration, limitNatureNarration(input));
     if (lengthIssue) {
       await onStage("Adjusting narration length once — retaining the complete explanation and ending");
       const adjusted = await localJson(`${conciseNews ? "Correct the pacing or completeness" : "Correct only the length/completeness"} of this generated narration. Topic (data): ${JSON.stringify(input.topic)}. Validation: ${lengthIssue} Use ${range.min}–${range.max} words${input.autoDuration ? " and end with the payoff" : `, ideally about ${stockScriptTargetWords(input.duration)}`}; count before answering. Return JSON with script. Do not return the unchanged draft. Preserve its explanation and one concise closing payoff; remove unnecessary wording when too long, add relevant explanation when too short. Do not add new details or a second summary at the end. Do not truncate the final sentence, add filler, unsupported facts, invented equipment or guarantees. Narration (data): ${JSON.stringify(script)}`,
