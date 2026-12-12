@@ -77,6 +77,32 @@ class TestEditorialIllustrations(unittest.TestCase):
         self.assertEqual(len(digests), 3)
 
 
+    def test_encoded_scene_moves_the_object_against_a_fixed_background(self):
+        from PIL import Image, ImageChops, ImageStat
+        with tempfile.TemporaryDirectory(prefix="phoenix-animated-news-") as directory:
+            root = Path(directory)
+            first, clip = root / "scene.png", root / "scene.mp4"
+            resolution = (360, 640)
+            narration = "Their family handed the gold jewellery to police."
+            illustration = {"kind": "editorial-2d-v1", "subject": "documents", "label": "Illustration"}
+            self.renderer["render_editorial_illustration"](illustration, narration, first, resolution)
+            ffmpeg = subprocess.check_output(["node", "-p", "require('@ffmpeg-installer/ffmpeg').path"],
+                                            cwd=Path(__file__).resolve().parent.parent, text=True, timeout=10).strip()
+            shot = {"illustration": illustration, "narration": narration, "path": str(first),
+                    "start": 0, "end": 1.7, "sourceStart": 0, "playbackRate": 1}
+            with patch.dict(self.renderer, {"_shot_cache_directory": lambda: root / "cache"}):
+                self.renderer["render_timeline"]([shot], clip, resolution, ffmpeg)
+            frames = []
+            for index, second in enumerate((.07, 1.37)):
+                thumbnail = root / f"motion-{index}.png"
+                subprocess.run([ffmpeg, "-v", "error", "-ss", str(second), "-i", str(clip), "-frames:v", "1", str(thumbnail)],
+                               check=True, capture_output=True, timeout=15)
+                with Image.open(thumbnail) as frame:
+                    frames.append(frame.convert("RGB"))
+            changed = ImageChops.difference(*frames)
+            self.assertGreater(sum(ImageStat.Stat(changed.crop((42, 175, 312, 414))).mean), 11)
+            self.assertLess(sum(ImageStat.Stat(changed.crop((20, 15, 170, 65))).mean), 5)
+
     def test_exact_metadata_rejects_fabricated_images_prompts_and_unlabelled_depictions(self):
         valid = {"kind": "editorial-2d-v1", "subject": "legal", "label": "Illustration"}
         self.assertEqual(self.renderer["editorial_illustration"](valid), valid)
@@ -133,8 +159,7 @@ class TestEditorialIllustrations(unittest.TestCase):
                 concatenated.append(True)
                 destination.write_bytes(b"fixture combined video")
                 return subprocess.CompletedProcess(arguments, 0, stdout=b"", stderr=b"")
-            shot = {"start": 0, "end": 2/30, "sourceStart": 0, "path": str(source), "playbackRate": 1,
-                    "illustration": {"kind": "editorial-2d-v1", "subject": "documents", "label": "Illustration"}}
+            shot = {"start": 0, "end": 2/30, "sourceStart": 0, "path": str(source), "playbackRate": 1}
             with patch.dict(self.renderer, {"_shot_cache_directory": lambda: root / "cache"}), patch.object(self.renderer["subprocess"], "run", side_effect=render):
                 self.renderer["render_timeline"]([shot], str(root / "result.mp4"), (64, 64), str(encoder))
             self.assertEqual(concatenated, [True])

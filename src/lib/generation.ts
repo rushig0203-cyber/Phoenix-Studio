@@ -26,7 +26,7 @@ import { generateWritingModel, withWritingSession, isWritingWaitError, WritingQu
 import { editStockNarration, stockVoiceRate, stockPostCopy, type EditorialReview, type EditorialAttempt, type EditorialCheckpoint } from "./stockEditorial";
 import { NEWS_REPORT_WORDS, newsWritingContext, type NewsResearch } from "./newsResearch";
 import { NEWS_STOCK_VISUAL_POLICY, NEWS_MIXED_VISUAL_POLICY, supportsNewsStockVisualPolicy, assertNewsStockRender, type NewsVisualPolicy } from "./newsVisualPolicy";
-import { newsPresentation, stockNarrationPresentation, supportsNewsPresentation, supportsStockNarrationPresentation } from "./newsPresentation";
+import { newsPresentation, newsAllowsNarrationBed, stockNarrationPresentation, supportsNewsPresentation, supportsStockNarrationPresentation } from "./newsPresentation";
 import { selectStockRecording, stockRecordingFile, stockRecordingMetadata, type StockRecordingSelection } from "./stockMusicLibrary";
 import { artifactReference, type ReviewArtifacts } from "./reviewArtifacts";
 import { parseSrt, validateTimedCaptions } from "./timedCaptions";
@@ -899,6 +899,7 @@ async function completeStockJob(job: LocalGenerationJob, input: GenerationInput,
     : illustrationCount ? `${illustrationCount} original local editorial 2D illustration(s), labelled Illustration${hasStock ? "; remaining shots use Pexels free licensed stock" : "; no external visual media"}` : "Pexels free stock footage assembled by the local MoneyPrinterTurbo service";
   const retained = input.rendererProtocol === 1 || artifacts ? await retainStockArtifacts(job.id, destination, media, artifacts, input.script) : undefined;
   const musicRecording = retained?.musicPresent && input.narrationBed ? stockRecordingMetadata(input.narrationBed).credit : undefined;
+  const musicRights = musicRecording ? ` Music: ${musicRecording.title}, CC0 1.0.` : "";
   const reportCopy = input.research ? `Report source: ${input.research.source} (${input.research.publishedAt.slice(0, 10)}) ${input.research.url}\n${input.research.limitation}` : undefined;
   const review = makeReviewFile({
     id: job.id,
@@ -936,7 +937,7 @@ async function completeStockJob(job: LocalGenerationJob, input: GenerationInput,
       status: "NOT_REVIEWED",
       madeForKids: false,
       originality: illustrationCount && !hasStock ? "original-local" : "licensed-transformed",
-      rightsBasis: illustrationCount || photos.length ? `${visualRights}. Original narration, captions and edit; review any music separately.` : `Pexels free-stock footage with an original script, narration, captions and edit.${musicRecording ? ` Music: ${musicRecording.title}, CC0 1.0.` : ""}`,
+      rightsBasis: illustrationCount || photos.length ? `${visualRights}. Original narration, captions and edit.${musicRights}` : `Pexels free-stock footage with an original script, narration, captions and edit.${musicRights}`,
       checks: ["Confirm every stock clip still matches its provider licence", "Watch the complete export for factual and visual accuracy", "Confirm title, thumbnail, and upload copy are original"],
       manualReviewRequired: true,
       syntheticDisclosureReview: "REVIEW_REQUIRED",
@@ -1096,15 +1097,17 @@ async function runChildrenJob(job: LocalGenerationJob, input: GenerationInput) {
 }
 
 async function chooseNarrationBed(job: LocalGenerationJob, input: GenerationInput): Promise<StockRecordingSelection | null> {
-  if (input.research || !input.recommendation?.visualSubject) return null;
-  const visuals = input.stockPreparation?.scenes.flatMap(scene => scene.still ? [scene.still.title] : scene.footage ? [new URL(scene.footage.sourcePage).pathname.replaceAll("-", " ")] : []) || [];
-  const direction = `${input.recommendation.premise} ${visuals.join(" ")}`;
-  if (!/\b(?:calm|peaceful|quiet|gentl\w*|glid\w*|drift\w*|float\w*|still water)\b/i.test(direction)
-    || /\b(?:chase|hunt|attack|fight|rescue|rapid\w*|storm|crash|distress)\b/i.test(direction)) return null;
+  if (!input.research) {
+    if (!input.recommendation?.visualSubject) return null;
+    const visuals = input.stockPreparation?.scenes.flatMap(scene => scene.still ? [scene.still.title] : scene.footage ? [new URL(scene.footage.sourcePage).pathname.replaceAll("-", " ")] : []) || [];
+    const direction = `${input.recommendation.premise} ${visuals.join(" ")}`;
+    if (!/\b(?:calm|peaceful|quiet|gentl\w*|glid\w*|drift\w*|float\w*|still water)\b/i.test(direction)
+      || /\b(?:chase|hunt|attack|fight|rescue|rapid\w*|storm|crash|distress)\b/i.test(direction)) return null;
+  }
   try {
     const recent = (await readReviewFiles()).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .flatMap(file => file.quality.musicRecording ? [file.quality.musicRecording.trackId] : []).slice(0, 20);
-    const bed = selectStockRecording("reflective", job.id, recent, false, [], true);
+    const bed = selectStockRecording("reflective", job.id, recent, Boolean(input.research), [], true);
     await stockRecordingFile(bed);
     return bed;
   } catch { return null; }
@@ -1121,8 +1124,11 @@ async function startStockJob(job: LocalGenerationJob, input: GenerationInput) {
   const storyboard = plan.input.storyboard!;
   if (storyboard.some(beat => beat.still) && !acceptsReferencePhotos) throw new Error("Restart the updated local renderer to use the saved reference photos. Your draft is retained.");
   const prepared: GenerationInput = { ...plan.input, rendererProtocol: 1, newsVisualPolicy: plan.input.research ? plan.input.newsVisualPolicy || NEWS_STOCK_VISUAL_POLICY : undefined, visualTerms: storyboard.map(beat => beat.query), visualTermsOrigin: input.visualTermsOrigin || (input.visualTerms?.length ? "owner" : "local-model") };
-  if (measured && prepared.narrationBed === undefined) prepared.narrationBed = await chooseNarrationBed(job, prepared);
-  const bed = measured && !prepared.research ? prepared.narrationBed : undefined;
+  if (measured) {
+    if (prepared.research && !newsAllowsNarrationBed(prepared.newsVisualPolicy, prepared.research, script)) prepared.narrationBed = null;
+    else if (prepared.narrationBed === undefined) prepared.narrationBed = await chooseNarrationBed(job, prepared);
+  }
+  const bed = measured ? prepared.narrationBed : undefined;
   await updateJob(job.id, { progress: 12, stage: "Submitting the script to the local stock-video renderer", requestJson: JSON.stringify(prepared) });
   let response: Response;
   await retainExternalRender(job.id);

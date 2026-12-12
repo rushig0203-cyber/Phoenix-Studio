@@ -3,7 +3,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 require('ts-node').register({ transpileOnly: true, compilerOptions: { module: 'commonjs', moduleResolution: 'node' } });
-const { newsPresentation, supportsNewsPresentation, NEWS_CAPTION_STYLE, stockNarrationPresentation, supportsStockNarrationPresentation, STOCK_NARRATION_PROTOCOL } = require('../src/lib/newsPresentation.ts');
+const { newsPresentation, newsAllowsNarrationBed, supportsNewsPresentation, NEWS_CAPTION_STYLE, stockNarrationPresentation, supportsStockNarrationPresentation, STOCK_NARRATION_PROTOCOL } = require('../src/lib/newsPresentation.ts');
+const { NEWS_MIXED_VISUAL_POLICY, NEWS_STOCK_VISUAL_POLICY } = require('../src/lib/newsVisualPolicy.ts');
+const { selectStockRecording, stockRecordingFile, stockRecordingMetadata } = require('../src/lib/stockMusicLibrary.ts');
 
 test('news keeps natural unboxed captions above social controls and clear natural-rate speech', () => {
   for (const [aspect, size] of [['9:16', 34], ['16:9', 28]]) {
@@ -54,9 +56,33 @@ test('new measured narration requires the exact advertised capability', () => {
   }
 });
 
+test('only current mixed news can use a licensed bed and serious reporting stays clean', () => {
+  const discovery = { title: 'Children may keep the gold they found', summary: 'Police confirmed the jewellery can go to its finders.', text: 'The jewellery was found in a glass jar.' };
+  assert.equal(newsAllowsNarrationBed(NEWS_MIXED_VISUAL_POLICY, discovery, 'The children now keep the gold.'), true);
+  for (const policy of [undefined, NEWS_STOCK_VISUAL_POLICY]) assert.equal(newsAllowsNarrationBed(policy, discovery), false);
+  assert.equal(newsAllowsNarrationBed(NEWS_MIXED_VISUAL_POLICY, { ...discovery, text: 'The flood displaced several families.' }), false);
+  assert.equal(newsAllowsNarrationBed(NEWS_MIXED_VISUAL_POLICY, { ...discovery, summary: 'The funeral is scheduled for Saturday.' }), false);
+  assert.equal(newsAllowsNarrationBed(NEWS_MIXED_VISUAL_POLICY, discovery, 'Police are investigating the assault.'), false);
+});
+
+test('a measured news soundtrack uses a verified quiet recording with an actual musical attack offset', async () => {
+  const project = path.resolve(__dirname, '..');
+  const selection = selectStockRecording('reflective', 'news-bed-regression', ['quiet-vaporware'], true, [], true);
+  assert.equal(selection.style, 'quiet-instrumental');
+  assert.equal(selection.timing, 'onset-v1');
+  assert.notEqual(selection.trackId, 'quiet-vaporware');
+  assert.equal(stockRecordingMetadata(selection).credit.licence, 'CC0-1.0');
+  if (process.cwd() === project) assert.match(await stockRecordingFile(selection), /quiet-[a-z-]+\.m4a$/);
+  assert.deepEqual(selectStockRecording('reflective', 'news-bed-regression', ['quiet-vaporware'], true, [], true), selection);
+});
+
 test('only researched news overrides the shared render defaults', () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/lib/generation.ts'), 'utf8');
   assert.match(source, /\.\.\.\(prepared\.research \? newsPresentation\(prepared\.aspect\) : \{\}\)/);
   assert.match(source, /bgm_volume: 0\.06/);
   assert.match(source, /voice_rate: prepared\.autoDuration \? 1 : stockVoiceRate/);
+  assert.match(source, /if \(prepared\.research && !newsAllowsNarrationBed\(prepared\.newsVisualPolicy, prepared\.research, script\)\) prepared\.narrationBed = null;/);
+  assert.match(source, /else if \(prepared\.narrationBed === undefined\) prepared\.narrationBed = await chooseNarrationBed/);
+  assert.match(source, /const bed = measured \? prepared\.narrationBed : undefined;/);
+  assert.match(source, /requestJson: JSON\.stringify\(prepared\)[\s\S]*phoenix_music_bed: \{ library: bed\.library, trackId: bed\.trackId, offsetSeconds: bed\.offsetSeconds \}/);
 });

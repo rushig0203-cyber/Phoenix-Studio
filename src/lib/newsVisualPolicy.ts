@@ -72,6 +72,11 @@ const contextSubject = /\b(?:sea|ocean|coast(?:s|al|line)?|shore(?:s|line)?|beac
 const eventOrIdentity = /\b(?:evacuees?|evacuat\w*|reunit\w*|famil(?:y|ies)|bodies|corpse\w*|dead|death\w*|dying|drown\w*|capsiz\w*|sink\w*|sinking|wreck\w*|execut\w*|kill\w*|murder\w*|victim\w*|casualt\w*|injur\w*|wound\w*|bleed\w*|assault\w*|attack\w*|bomb\w*|explosi\w*|shoot\w*|gunfire|fighting|battle\w*|rescu\w*|survivor\w*|refugee\w*|migrant\w*|president\w*|minister\w*|politician\w*|leader\w*|official\w*|meeting\w*|protest\w*|riot\w*|arrest\w*|prisoner\w*|hostage\w*|patient\w*|doctor\w*|surgeon\w*|nurse\w*|soldier\w*|police|crowd\w*|people|person\w*|man|men|woman|women|child\w*|baby|babies|actor\w*|reenact\w*|hack\w*|ransomware\w*|staff|employees?|workers?|customers?|managers?)\b/i;
 const animated = /\b(?:animat\w*|cartoon\w*|illustrat\w*|cgi|render\w*|2d|3d|computer generated|ai generated)\b/i;
 const seriousReport = /\b(?:evacuees?|evacuat\w*|displac\w*|occupied|drown\w*|capsiz\w*|sink\w*|sinking|dead|death\w*|kill\w*|execut\w*|victim\w*|casualt\w*|injur\w*|refugee\w*|migrant\w*|earthquake\w*|disaster\w*|flood\w*|war|attack\w*)\b/i;
+
+export function isSeriousNewsReport(research: Pick<NewsResearch, "title" | "summary" | "text">, narration = "") {
+  return seriousReport.test(`${research.title} ${research.summary} ${research.text.slice(0, 3000)} ${narration}`);
+}
+
 const leisure = /\b(?:swim\w*|surf\w*|paddleboard\w*|kayak\w*|yacht\w*|cruis\w*|luxury|holiday\w*|vacation\w*|party|parties|pool\w*|bathing|waterfall\w*|wedding\w*|touris\w*)\b/i;
 const weak = new Set("aerial above around atmosphere background beautiful breathtaking calm cinematic clear closeup empty exterior indoor indoors light outdoor outdoors outside panorama panoramic peaceful quiet scenic view views water wide footage scene scenes daytime sunset sunrise morning evening drone busy deserted floating".split(" "));
 const legalReport = /\b(?:executions?|prisons?|courts?|courtrooms?|courthouses?|convict(?:ed|ions?)?|judg(?:es?|e?ments?)|jail(?:ed|s)?|pleaded guilty|judicial|lawsuits?|legal cases?)\b/i;
@@ -138,7 +143,7 @@ export function newsStockQueryIssue(query: string, research?: NewsResearch): str
   if (research) {
     if (legalReport.test(`${research.title} ${research.summary}`) && (!legalObjects.test(query) || legalInstitution.test(query) || legalActors.test(query))) return "court reports use unbranded legal objects, not stock institutions, flags or people standing in for the reported court";
     if (containsResearchedIdentity(query, research)) return "stock must not stand in for named people or specific entities from the report";
-    if (seriousReport.test(`${research.title} ${research.summary} ${research.text.slice(0, 3000)}`) && leisure.test(query)) return "leisure footage is unsuitable context for this serious report";
+    if (isSeriousNewsReport(research) && leisure.test(query)) return "leisure footage is unsuitable context for this serious report";
     const contexts = reportStockContexts(research);
     const subjects = visualWords(query).filter(word => contextSubject.test(word));
     if (contexts.length && (!contexts.some(context => context.query.test(query)) || subjects.some(word => !contexts.some(context => context.query.test(word))))) return "the contextual subject/setting is unrelated to this report";
@@ -162,7 +167,7 @@ export function newsFootageMetadataIssue(description: string, query: string, res
   }
   if (containsResearchedIdentity(description, research)) return "catalogue names cannot verify footage of this report's identified people or entities";
   if (eventOrIdentity.test(description)) return "this stock foregrounds people or events unrelated to the report";
-  if (seriousReport.test(`${research.title} ${research.summary} ${research.text.slice(0, 3000)}`) && leisure.test(description)) return "leisure footage is unsuitable context for this serious report";
+  if (isSeriousNewsReport(research) && leisure.test(description)) return "leisure footage is unsuitable context for this serious report";
   if (/\b(?:sea|ocean|coast\w*|shore\w*|seaport|harbou?r\w*)\b/i.test(query)
       && /\b(?:river\w*|canal\w*|lake\w*|pond\w*|waterfall\w*|pool\w*)\b/i.test(description)
       && !/\b(?:sea|ocean|coast\w*|shore\w*|seaport|harbou?r\w*)\b/i.test(description)) return "inland water is not the requested sea/coastal setting";

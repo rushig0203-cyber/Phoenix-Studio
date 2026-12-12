@@ -27,10 +27,9 @@ index 8c90c58..a3df813 100644
  
      raise HttpException(
 diff --git a/app/models/schema.py b/app/models/schema.py
-index c4d12e1..3c78873 100644
 --- a/app/models/schema.py
 +++ b/app/models/schema.py
-@@ -38,11 +38,11 @@ class VideoAspect(str, Enum):
+@@ -38,11 +38,11 @@
  
      def to_resolution(self):
          if self == VideoAspect.landscape:
@@ -45,10 +44,12 @@ index c4d12e1..3c78873 100644
          raise ValueError(f"unsupported video aspect: {self}")
  
  
-@@ -70,6 +70,46 @@ class MaterialInfo:
+@@ -68,6 +68,46 @@
+     # 本地上传素材不需要填写；写入任务文件前仍会按字段白名单重新构造，
+     # 避免外部请求传入的签名 URL、凭据或无关字段进入持久化数据。
      source_info: Optional[dict[str, Any]] = None
- 
- 
++
++
 +class PhoenixEditorialIllustration(BaseModel):
 +    model_config = ConfigDict(extra="forbid")
 +    kind: Literal["editorial-2d-v1"]
@@ -87,12 +88,10 @@ index c4d12e1..3c78873 100644
 +    library: Literal["cc0-lofi-v1"]
 +    trackId: str = Field(min_length=1, max_length=80, pattern=r"^[a-z0-9-]+$")
 +    offsetSeconds: float = Field(default=0, ge=0, le=12, allow_inf_nan=False)
-+
-+
+ 
+ 
  class VideoParams(BaseModel):
-     """
-     {
-@@ -95,6 +135,14 @@ class VideoParams(BaseModel):
+@@ -95,6 +135,14 @@
      video_clip_duration: int = Field(default=5, ge=1)
      video_clip_speed: Optional[float] = 1.0
      match_materials_to_script: bool = False
@@ -107,7 +106,7 @@ index c4d12e1..3c78873 100644
      video_count: int = Field(default=1, ge=1)
  
      video_source: Optional[str] = "pexels"
-@@ -131,11 +179,28 @@ class VideoParams(BaseModel):
+@@ -131,10 +179,28 @@
      font_size: int = 60
      stroke_color: Optional[str] = "#000000"
      stroke_width: float = 1.5
@@ -119,11 +118,12 @@ index c4d12e1..3c78873 100644
      paragraph_number: int = Field(default=1, ge=1, le=10)
      video_script_prompt: str = Field(default="", max_length=2000)
      custom_system_prompt: str = Field(default="", max_length=8000)
- 
++
 +    @pydantic.model_validator(mode="after")
 +    def editorial_policy(self):
-+        if self.phoenix_music_bed is not None and (self.phoenix_narration_protocol != "measured-speech-v1" or self.phoenix_news_visual_policy is not None):
-+            raise ValueError("A quiet licensed bed requires measured stock narration outside news; random music is never substituted.")
++        if self.phoenix_music_bed is not None and (self.phoenix_narration_protocol != "measured-speech-v1"
++                or self.phoenix_news_visual_policy not in (None, "context-stock-or-editorial-2d-v2")):
++            raise ValueError("A quiet licensed bed requires measured narration and an eligible visual policy.")
 +        if self.phoenix_narration_protocol == "measured-speech-v1" and not self.phoenix_storyboard:
 +            raise ValueError("Measured narration requires its locked approved storyboard.")
 +        if any(beat.illustration is not None for beat in self.phoenix_storyboard or []):
@@ -133,15 +133,13 @@ index c4d12e1..3c78873 100644
 +            if self.phoenix_news_visual_policy is not None:
 +                raise ValueError("Wikimedia reference photos are not accepted in news workflows; use approved contextual stock or the existing labeled illustration flow.")
 +        return self
-+
+ 
  
  class SubtitleRequest(BaseModel):
-     video_script: str
 diff --git a/app/services/task.py b/app/services/task.py
-index a310390..0721cc5 100644
 --- a/app/services/task.py
 +++ b/app/services/task.py
-@@ -13,13 +13,14 @@ from loguru import logger
+@@ -13,13 +13,14 @@
  
  from app.config import config
  from app.models import const
@@ -157,7 +155,7 @@ index a310390..0721cc5 100644
      sonilo,
      subtitle,
      task_artifacts,
-@@ -522,13 +523,24 @@ def generate_audio(
+@@ -522,13 +523,24 @@
              return reusable_preview
  
          logger.info("no custom audio file provided, using TTS to generate audio.")
@@ -189,17 +187,17 @@ index a310390..0721cc5 100644
          if sub_maker is None:
              _mark_task_failed(
                  task_id,
-@@ -793,7 +805,8 @@ def _record_loomloom_run_reference(
+@@ -793,7 +805,8 @@
  
  
  def generate_final_videos(
 -    task_id, params, downloaded_videos, audio_file, subtitle_path, audio_duration
 +    task_id, params, downloaded_videos, audio_file, subtitle_path, audio_duration,
-+    storyboard_timeline=None,
++    storyboard_timeline=None, licensed_bed_path=None,
  ):
      final_video_paths = []
      combined_video_paths = []
-@@ -820,18 +833,24 @@ def generate_final_videos(
+@@ -820,18 +833,24 @@
              utils.task_dir(task_id), f"combined-{index}.mp4"
          )
          logger.info(f"\n\n## combining video: {index} => {combined_video_path}")
@@ -236,12 +234,24 @@ index a310390..0721cc5 100644
  
          _progress += 50 / params.video_count / 2
          sm.state.update_task(task_id, progress=_progress)
-@@ -1396,6 +1415,23 @@ def _run_pipeline(
+@@ -840,7 +859,7 @@
+ 
+         # 视频配乐模式先明确禁用默认 BGM 解析，避免旧任务残留的 bgm_file 被
+         # 误用。只有音量大于 0 才生成代理并调用付费 API；0 音量统一跳过。
+-        bgm_file_override = "" if video_music_provider else None
++        bgm_file_override = licensed_bed_path if licensed_bed_path is not None else "" if video_music_provider else None
+         if video_music_requested:
+             service = video_music_provider["service"]
+             display_name = video_music_provider["display_name"]
+@@ -1394,9 +1413,29 @@
+         return {"audio_file": audio_file, "audio_duration": audio_duration}
+ 
      # 4. Generate subtitle
 -    subtitle_path = generate_subtitle(
 -        task_id, params, video_script, sub_maker, audio_file
 -    )
 +    measured_speech_cues = None
++    licensed_bed_path = None
 +    if getattr(params, "phoenix_narration_protocol", None) == "measured-speech-v1":
 +        try:
 +            measured_audio_duration = voice.get_audio_duration(audio_file)
@@ -253,7 +263,9 @@ index a310390..0721cc5 100644
 +                video_script, measured_speech_cues, path.join(utils.task_dir(task_id), "subtitle.srt"),
 +                scene_narration=[beat.narration for beat in params.phoenix_storyboard],
 +            )
-+            phoenix_storyboard.configure_narration_presentation(params, utils.task_dir(task_id), measured_audio_duration, utils.get_ffmpeg_binary())
++            licensed_bed_path = phoenix_storyboard.configure_narration_presentation(
++                params, utils.task_dir(task_id), measured_audio_duration, utils.get_ffmpeg_binary(),
++            )
 +            audio_duration = measured_audio_duration
 +        except Exception as exc:
 +            return _mark_task_failed(task_id, "narration-timing", str(exc))
@@ -263,7 +275,8 @@ index a310390..0721cc5 100644
 +        )
  
      if stop_at == "subtitle":
-@@ -1410,13 +1446,39 @@ def _run_pipeline(
+         sm.state.update_task(
+@@ -1410,13 +1449,39 @@
      sm.state.update_task(task_id, state=const.TASK_STATE_PROCESSING, progress=40)
  
      # 5. Get video materials
@@ -310,15 +323,16 @@ index a310390..0721cc5 100644
      if not downloaded_videos:
          return _mark_task_failed(
              task_id,
-@@ -1449,6 +1511,7 @@ def _run_pipeline(
+@@ -1449,6 +1514,8 @@
              audio_file,
              subtitle_path,
              audio_duration,
 +            **({"storyboard_timeline": storyboard_timeline} if storyboard_timeline else {}),
++            **({"licensed_bed_path": licensed_bed_path} if licensed_bed_path else {}),
          )
      )
  
-@@ -1466,7 +1529,8 @@ def _run_pipeline(
+@@ -1466,7 +1533,8 @@
      # 7. 先完成视频生成任务，再按需提交跨平台发布。第三方上传可能耗时
      # 数分钟，不应阻塞视频结果返回，也不能反向影响已经生成的成片。
      cross_post_enabled = (
@@ -328,7 +342,7 @@ index a310390..0721cc5 100644
          and upload_post.upload_post_service.auto_upload
      )
      platforms = (
-@@ -1493,7 +1557,11 @@ def _run_pipeline(
+@@ -1493,7 +1561,11 @@
          "cross_post_error": None,
          "cross_post_owner": _cross_post_process_owner if should_cross_post else None,
          "warnings": generation_warnings or None,
@@ -620,10 +634,9 @@ index 2176fa1..2fc193a 100644
                  return _FakeVideoClip(end_time - start_time)
 diff --git a/app/services/phoenix_storyboard.py b/app/services/phoenix_storyboard.py
 new file mode 100644
-index 0000000..98ac3a2
 --- /dev/null
 +++ b/app/services/phoenix_storyboard.py
-@@ -0,0 +1,1185 @@
+@@ -0,0 +1,1242 @@
 +"""Narration-timed approved stock and explicit original editorial illustrations."""
 +
 +import hashlib
@@ -774,7 +787,7 @@ index 0000000..98ac3a2
 +    return str(composed)
 +
 +
-+def render_editorial_illustration(illustration, narration, filename, resolution):
++def render_editorial_illustration(illustration, narration, filename, resolution, elapsed=0):
 +    """Original geometric objects only: no event imagery, people, flags or factual charts."""
 +    from PIL import Image, ImageDraw, ImageFont
 +
@@ -789,6 +802,8 @@ index 0000000..98ac3a2
 +    seed = int(hashlib.sha256(narration.encode("utf-8")).hexdigest()[:8], 16)
 +    scale = min(width, height) / 1000
 +    cx, cy = width / 2, height * .48
++    entrance = (1 - min(1, elapsed / 1.4)) ** 3
++    drift = math.sin(elapsed * 2.5)
 +    def box(coords):
 +        return tuple(round((cx if i % 2 == 0 else cy) + value*scale) for i, value in enumerate(coords))
 +    ink, blue, pale, accent = "#18384E", "#447D91", "#B5D5D9", ("#D5A264", "#B98D63", "#B4A16B")[seed % 3]
@@ -812,8 +827,10 @@ index 0000000..98ac3a2
 +        woodland = re.search(r"\b(?:woods|wooded|woodland|forest|buried)\b", narration, re.I)
 +        handover = re.search(r"\b(?:police|handed|search|owner|claim\w*)\b", narration, re.I) and not re.search(r"\bkeep\b", narration, re.I)
 +        has_jar = re.search(r"\bjar\b", narration, re.I)
++        discovery = re.search(r"\b(?:found|discovered|turned up)\b", narration, re.I)
++        jar_lift = 95 * entrance
 +        dark, amber, glint = "#091C24", "#DC922F", "#FFDE8E"
-+        base = (17, 58, 51) if woodland else (20, 44, 68) if handover else (66, 42, 36)
++        base = (17, 58, 51) if woodland else (20, 44, 68) if handover or discovery else (66, 42, 36)
 +        for row in range(height):
 +            t = row / max(1, height - 1)
 +            light = 18 * (1 - abs(.35 - t))
@@ -835,27 +852,36 @@ index 0000000..98ac3a2
 +            for index in range(10):
 +                x, y = (index*125 % 880)-440, 275+(index*47 % 180)
 +                line((x, y, x+35, y-8), "#526048", 5)
++            for index in range(9):
++                x = (index * 149 % 850) - 420 + 18 * math.sin(elapsed * 1.7 + index)
++                y = 350 - ((index * 57 + elapsed * 26) % 740)
++                ellipse((x - 5, y - 4, x + 5, y + 4), "#B5A675")
 +            if not has_jar:
 +                for x, y, size in ((-155, 115, 116), (125, 186, 132), (-40, 247, 105)):
 +                    gold_ring(x, y, size, "#163331")
 +        elif handover:
 +            ellipse((-365, -340, 365, 350), "#294862")
++            cx -= 190 * entrance * scale
 +            rect((-350, -230, 350, 240), "#112B40", "#85A4B3", radius=44)
 +            rect((-316, -194, 316, 204), "#294F63", radius=30)
 +            for x, y in ((-168, -45), (68, 60), (164, -52)):
 +                gold_ring(x, y, 78, "#294F63")
-+            line((150, 80, 254, 191), "#99B5C1", 27)
-+            ellipse((3, -63, 158, 92), "#183B4E", "#D7E5E5")
-+            gold_ring(80, 12, 46, "#183B4E")
++            magnify = 70 * drift
++            line((150 + magnify, 80, 254 + magnify, 191), "#99B5C1", 27)
++            draw.ellipse(box((3 + magnify, -63, 158 + magnify, 92)), outline="#D7E5E5", width=max(3, round(10*scale)))
++            cx += 190 * entrance * scale
 +        else:
-+            ellipse((-358, -357, 358, 390), "#743F32")
-+            ellipse((-300, -286, 300, 320), "#914C35")
++            surface = "#24525C" if discovery else "#914C35"
++            ellipse((-358, -357, 358, 390), "#23546B" if discovery else "#743F32")
++            ellipse((-300, -286, 300, 320), surface)
 +            for x, y, size in ((-145, -20, 135), (144, 34, 143), (0, 170, 110)):
-+                gold_ring(x, y, size, "#914C35")
-+            for x, y in ((-210, -200), (150, -195), (256, 136)):
-+                poly([(x, y-18), (x+4, y-4), (x+18, y), (x+4, y+4), (x, y+18), (x-4, y+4), (x-18, y), (x-4, y-4)], glint)
++                gold_ring(x, y + 54 * entrance, size, surface)
++            for index, (x, y) in enumerate(((-210, -200), (150, -195), (256, 136))):
++                span = 12 + 9 * math.sin(elapsed * 3.4 + index * 2)
++                poly([(x, y-span), (x+4, y-4), (x+span, y), (x+4, y+4), (x, y+span), (x-4, y+4), (x-span, y), (x-4, y-4)], glint)
 +        if has_jar and not handover:
 +            ellipse((-222, 284, 225, 350), dark)
++            cy += jar_lift * scale
 +            rect((-190, -184, 190, 317), "#2B5B57", "#BBCDC2", radius=59)
 +            rect((-145, -260, 145, -155), "#588378", "#CCD8CA", radius=21)
 +            rect((-163, -277, 163, -219), "#9FB59B", radius=18)
@@ -864,7 +890,10 @@ index 0000000..98ac3a2
 +            for x, y, size in ((-79, 80, 64), (69, 55, 72), (-44, 221, 86), (91, 206, 57)):
 +                gold_ring(x, y, size, "#2B5B57")
 +            line((-151, -119, -151, 194), "#A5CAC1", 10)
++            reflection = 95 * drift
++            line((reflection - 25, -152, reflection - 70, 155), "#80AE9B", 8)
 +            line((150, 120, 149, 237), "#518B7D", 10)
++            cy -= jar_lift * scale
 +    elif subject in ("legal", "documents"):
 +        rect((-285, -230, 120, 260), "#9DAFB3", radius=14)
 +        rect((-300, -255, 105, 235), "#FAFAF3", ink, 14)
@@ -875,18 +904,26 @@ index 0000000..98ac3a2
 +            line((-250, -125+i*36, 35-(i % 3)*25, -125+i*36), "#A5BBC0", 6)
 +        if subject == "legal":
 +            rect((0, 205, 300, 255), ink, radius=18)
++            cy -= 128 * entrance * scale
 +            line((70, 50, 265, 180), accent, 34)
 +            poly([(0, -25), (35, -80), (180, 10), (145, 65)], blue)
 +            line((15, -18, 150, 64), ink, 9)
++            cy += 128 * entrance * scale
 +        else:
++            cx += 112 * entrance * scale
 +            rect((70, 70, 310, 280), blue, radius=20)
 +            rect((95, 98, 285, 250), "#E6EFF0", radius=8)
 +            line((125, 145, 255, 145), pale, 9)
 +            line((125, 178, 235, 178), pale, 9)
 +            line((125, 211, 250, 211), pale, 9)
++            cx -= 112 * entrance * scale
 +    elif subject == "maritime":
 +        for i in range(6):
-+            line((-405, 145+i*34, 410, 145+i*34), "#9ABCC7", 4)
++            y = 145 + i*34
++            for crest in range(-475, 410, 92):
++                x = crest + (elapsed * 34) % 92
++                rise = 10 * math.sin(elapsed * 2 + crest / 130 + i)
++                line((x, y, x+40, y+rise, x+82, y), "#9ABCC7", 4)
 +        poly([(-300, 70), (315, 70), (235, 190), (-215, 190)], ink)
 +        rect((-145, -75, 205, 70), blue, radius=8)
 +        rect((-75, -155, 145, -75), "#F8FAF4", ink, 8)
@@ -901,7 +938,8 @@ index 0000000..98ac3a2
 +        rect((-70, 110, 75, 285), ink, radius=4)
 +        for row in range(3):
 +            for col in range(4):
-+                rect((-250+col*98, -150+row*81, -195+col*98, -105+row*81), pale, radius=4)
++                window = "#F3D69F" if (row * 4 + col + int(elapsed * 2)) % 7 == 0 else pale
++                rect((-250+col*98, -150+row*81, -195+col*98, -105+row*81), window, radius=4)
 +        if subject == "health":
 +            rect((-68, -310, 28, -195), blue, radius=6)
 +            rect((-110, -275, 70, -225), blue, radius=6)
@@ -918,7 +956,7 @@ index 0000000..98ac3a2
 +        poly([(-40, -45), (107, -45), (-55, 112), (-134, 112)], blue)
 +        poly([(209, -79), (251, -64), (283, -47), (207, -47)], pale)
 +        for x in range(-135, 165, 39):
-+            ellipse((x, -63, x + 13, -50), pale)
++            ellipse((x, -63, x + 13, -50), "#F4DBA5" if (x + 135)//39 == int(elapsed * 6) % 8 else pale)
 +    elif subject == "transport" and re.search(r"\b(?:roads?|bridges?|buses|highways?|streets?)\b", narration, re.I):
 +        poly([(-405, 280), (-155, 20), (-50, -230), (108, -230), (170, 35), (405, 280), (435, 355), (-435, 355)], blue)
 +        poly([(-383, 310), (-132, 42), (-35, -202), (88, -202), (147, 56), (385, 310)], ink)
@@ -926,7 +964,8 @@ index 0000000..98ac3a2
 +            line((x, y, x-4, y+distance), "#F2E1A2", 7)
 +        for x in (-315, 320):
 +            line((x, 275, x, 168), blue, 10)
-+            ellipse((x-20, 150, x+20, 190), accent)
++            radius = 16 + (drift + 1) * 4
++            ellipse((x-radius, 170-radius, x+radius, 170+radius), accent)
 +    elif subject == "transport":
 +        line((-365, 285, 365, 285), ink, 14)
 +        line((-365, 325, 365, 325), ink, 8)
@@ -934,6 +973,8 @@ index 0000000..98ac3a2
 +        rect((-235, -185, 235, 0), "#D1E7E8", radius=24)
 +        line((0, -185, 0, 0), blue, 15)
 +        rect((-215, 65, 215, 115), accent, radius=7)
++        indicator = -182 + 12 * (int(elapsed * 8) % 31)
++        rect((indicator, 83, indicator + 16, 97), "#FAE1A4", radius=3)
 +        ellipse((-205, 150, -145, 210), "#F6F7E8")
 +        ellipse((145, 150, 205, 210), "#F6F7E8")
 +        line((-155, 235, -155, 280), ink, 23)
@@ -945,7 +986,8 @@ index 0000000..98ac3a2
 +            for row in range(6):
 +                rect((x+17, -230+row*78, x+168, -166+row*78), blue, radius=5)
 +                line((x+32, -208+row*78, x+102, -208+row*78), pale, 5)
-+                ellipse((x+139, -205+row*78, x+148, -196+row*78), accent)
++                indicator = "#F8E7A3" if (row + col + int(elapsed * 4)) % 4 == 0 else accent
++                ellipse((x+137, -207+row*78, x+150, -194+row*78), indicator)
 +        line((-340, 300, 340, 300), blue, 8)
 +    elif subject == "energy":
 +        for offset in (-205, 190):
@@ -957,20 +999,26 @@ index 0000000..98ac3a2
 +        line((-335, -105, 320, -105), blue, 4)
 +        rect((-105, 130, 105, 290), accent, ink, 8)
 +        rect((-75, 165, 75, 255), pale, radius=6)
++        for i in range(5):
++            x = -58 + i * 30
++            rect((x, 212 - 14 * math.sin(elapsed * 2 + i), x + 12, 235), blue, radius=2)
 +    elif subject == "weather" and re.search(r"\b(?:heatwaves?|heat\s+waves?|extreme heat|high temperatures?|drought\w*)\b", narration, re.I):
 +        ellipse((-178, -305, 178, 52), accent)
 +        for i in range(3):
-+            y = 83 + i*52
++            y = 83 + i*52 + 11 * math.sin(elapsed * 3 + i)
 +            line((-212, y, -130, y-22, -48, y, 34, y-22, 116, y, 198, y-22), blue, 8)
 +        poly([(-382, 270), (-218, 212), (-44, 252), (170, 227), (381, 278), (381, 323), (-382, 323)], "#B98D63")
 +        line((-382, 325, 380, 325), pale, 6)
 +    elif subject == "weather":
 +        ellipse((-270, -260, 50, 60), accent)
++        cx += 25 * drift * scale
 +        for x, y, r in ((-85, -65, 145), (55, -135, 180), (210, -40, 125)):
 +            ellipse((x-r/2, y-r/2, x+r/2, y+r/2), "#F7FAF7", blue)
 +        rect((-145, -30, 275, 65), "#F7FAF7", radius=25)
 +        for x in (-80, 15, 110, 205):
-+            line((x, 140, x-30, 215), blue, 12)
++            fall = (elapsed * 66 + x) % 55
++            line((x, 115+fall, x-29, 172+fall), blue, 10)
++        cx -= 25 * drift * scale
 +        line((-300, 285, 325, 285), pale, 8)
 +    # A visible, restrained disclosure is part of the original image, independent of captions.
 +    font = ImageFont.load_default()
@@ -986,7 +1034,7 @@ index 0000000..98ac3a2
 +    draw.rounded_rectangle((margin-12, margin-8, margin+text_width+16, margin+text_height+17), radius=12, fill="#F8FAF5", outline="#AABFC3", width=1)
 +    draw.text((margin, margin-bounds[1]), "Illustration", fill=ink, font=font)
 +    Path(filename).parent.mkdir(parents=True, exist_ok=True)
-+    image.save(filename, format="PNG")
++    image.save(filename, format="PNG", compress_level=1)
 +    image.close()
 +    return str(filename)
 +
@@ -1072,7 +1120,7 @@ index 0000000..98ac3a2
 +                      "preset": "veryfast", "crf": 20, "pixel_format": "yuv420p",
 +                      "encoder": self.encoder}
 +            if shot.get("illustration"):
-+                recipe.update(version=4, illustration=shot["illustration"])
++                recipe.update(version=6, illustration=shot["illustration"], narration=shot["narration"])
 +            if shot.get("still"):
 +                recipe.update(version=5, still=shot["still"])
 +            return hashlib.sha256(json.dumps(recipe, sort_keys=True).encode()).hexdigest()
@@ -1401,8 +1449,9 @@ index 0000000..98ac3a2
 +
 +def configure_narration_presentation(params, directory, duration, ffmpeg):
 +    bed = getattr(params, "phoenix_music_bed", None)
-+    if bed is not None and getattr(params, "phoenix_news_visual_policy", None):
-+        raise ValueError("News retains clean narration without background music.")
++    news_policy = getattr(params, "phoenix_news_visual_policy", None)
++    if bed is not None and news_policy not in (None, "context-stock-or-editorial-2d-v2"):
++        raise ValueError("This saved news policy requires clean narration.")
 +    params.subtitle_enabled, params.subtitle_position, params.custom_position = True, "custom", 78
 +    params.font_size = 34 if str(params.video_aspect) in ("9:16", "VideoAspect.portrait") else 28
 +    params.text_fore_color, params.text_background_color, params.rounded_subtitle_background = "#FFFFFF", False, False
@@ -1410,7 +1459,8 @@ index 0000000..98ac3a2
 +    params.bgm_type, params.bgm_volume, params.bgm_file = "", 0, ""
 +    if bed is not None:
 +        params.bgm_file = licensed_narration_bed(bed.model_dump(), directory, duration, ffmpeg)
-+        params.bgm_type, params.bgm_volume = "custom", .04
++        params.bgm_type, params.bgm_volume = "custom", .13 if news_policy else .04
++        return params.bgm_file
 +
 +
 +def subtitle_cues(filename):
@@ -1646,7 +1696,8 @@ index 0000000..98ac3a2
 +    reserved = {str(beat["assetId"]) for beat in beats if beat.get("assetId")}
 +    still_bytes = 0
 +    for index, beat in enumerate(beats):
-+        stage = f"Preparing reference photo for narration section {index + 1}/{len(beats)}" if beat.get("still") else f"Finding footage for narration section {index + 1}/{len(beats)}"
++        action = "Drawing an editorial scene" if beat.get("illustration") else "Preparing reference photo" if beat.get("still") else "Finding footage"
++        stage = f"{action} for narration section {index + 1}/{len(beats)}"
 +        progress(40 + 10 * index / len(beats), stage)
 +        if beat.get("illustration"):
 +            illustration = editorial_illustration(beat["illustration"])
@@ -1794,8 +1845,27 @@ index 0000000..98ac3a2
 +            cache_key = cache.key(shot, frames, resolution)
 +            reused = cache.restore(cache_key, part)
 +            if not reused:
-+                image_input = ["-loop", "1", "-framerate", str(_OUTPUT_FPS)] if shot.get("illustration") or shot.get("still") else ["-ss", str(shot["sourceStart"])]
-+                encoded = run(["-threads", "1", *image_input, "-i", shot["path"], "-an", "-sn", "-dn", "-vf", f"setpts=PTS-STARTPTS,scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1,fps={_OUTPUT_FPS}", "-filter_threads", "1", "-frames:v", str(frames), "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-threads", "1", "-progress", "pipe:1", str(part)])
++                source = shot["path"]
++                if shot.get("illustration"):
++                    # Sample drawings at 15 fps. Reuse the one-thread encoder and
++                    # keep only this shot’s temporary drawings on disk.
++                    poses = Path(temporary) / f"drawings-{index:03}"
++                    poses.mkdir()
++                    motion_fps = _OUTPUT_FPS // 2
++                    art_size = (max(64, width // 2), max(64, height // 2))
++                    for frame in range((frames + 1) // 2):
++                        render_editorial_illustration(shot["illustration"], shot["narration"], poses / f"{frame:04}.png", art_size, frame / motion_fps)
++                    source = str(poses / "%04d.png")
++                    image_input = ["-framerate", str(motion_fps)]
++                elif shot.get("still"):
++                    image_input = ["-loop", "1", "-framerate", str(_OUTPUT_FPS)]
++                else:
++                    image_input = ["-ss", str(shot["sourceStart"])]
++                encoded = run(["-threads", "1", *image_input, "-i", source, "-an", "-sn", "-dn", "-vf", f"setpts=PTS-STARTPTS,scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1,fps={_OUTPUT_FPS}", "-filter_threads", "1", "-frames:v", str(frames), "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-threads", "1", "-progress", "pipe:1", str(part)])
++                if shot.get("illustration"):
++                    for drawing in poses.iterdir():
++                        drawing.unlink()
++                    poses.rmdir()
 +                counts = re.findall(r"^frame=(\d+)", encoded.stdout.decode(errors="replace"), re.M)
 +                if not counts or int(counts[-1]) != frames:
 +                    raise ValueError(f"Storyboard shot {index + 1} ended before its narration section. Choose longer footage and retry.")

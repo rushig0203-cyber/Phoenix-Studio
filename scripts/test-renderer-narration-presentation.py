@@ -175,16 +175,32 @@ class TestLicensedNarrationBed(unittest.TestCase):
             self.assertFalse(params.text_background_color); self.assertEqual(params.custom_position, 78)
             self.assertEqual(params.voice_volume, 1); self.assertEqual(params.font_size, 34)
 
-    def test_absent_music_is_clean_voice_and_news_cannot_enable_a_bed(self):
+    def test_absent_music_is_clean_voice_and_legacy_news_cannot_enable_a_bed(self):
         params = SimpleNamespace(video_aspect="16:9", bgm_type="random", bgm_volume=1, voice_rate=1.08)
         with patch.object(subprocess, "run", side_effect=AssertionError("No music process may run")):
             renderer.configure_narration_presentation(params, "fixture", 8, "fixture")
         self.assertEqual(params.bgm_type, ""); self.assertEqual(params.bgm_volume, 0); self.assertEqual(params.font_size, 28)
         self.assertEqual(params.voice_rate, 1.08)
         params.phoenix_music_bed = SimpleNamespace(model_dump=lambda: {})
-        params.phoenix_news_visual_policy = "context-stock-or-editorial-2d-v2"
-        with self.assertRaisesRegex(ValueError, "News retains clean narration"):
+        params.phoenix_news_visual_policy = "contextual-stock-only-v1"
+        with self.assertRaisesRegex(ValueError, "saved news policy requires clean narration"):
             renderer.configure_narration_presentation(params, "fixture", 8, "fixture")
+
+    def test_current_news_passes_the_exact_staged_bed_to_the_mixer(self):
+        with tempfile.TemporaryDirectory(prefix="phoenix-news-narration-bed-") as temporary:
+            root, _, _, selection = self.fixture(temporary)
+            params = SimpleNamespace(video_aspect="9:16", phoenix_music_bed=SimpleNamespace(model_dump=lambda: selection),
+                                     phoenix_news_visual_policy="context-stock-or-editorial-2d-v2")
+            def prepare(args, **options):
+                Path(args[-1]).write_bytes(b"prepared fixture")
+                return SimpleNamespace(returncode=0)
+            with patch.dict(os.environ, {"PHOENIX_STUDIO_ROOT": str(root)}), patch.object(subprocess, "run", side_effect=prepare):
+                bed = renderer.configure_narration_presentation(params, root, 5.6, "fixture-ffmpeg")
+            self.assertEqual(bed, str(root / "narration-bed.m4a"))
+            self.assertEqual(params.bgm_file, bed)
+            self.assertEqual(params.bgm_volume, .13)
+            self.assertEqual(params.voice_volume, 1)
+            self.assertIn('+        bgm_file_override = licensed_bed_path if licensed_bed_path is not None', source_patch)
 
     def test_invalid_licence_style_hash_or_arbitrary_path_never_substitutes_music(self):
         with tempfile.TemporaryDirectory(prefix="phoenix-narration-bed-") as temporary:

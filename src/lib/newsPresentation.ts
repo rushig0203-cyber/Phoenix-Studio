@@ -1,3 +1,6 @@
+import type { NewsResearch } from "./newsResearch";
+import { NEWS_MIXED_VISUAL_POLICY, isSeriousNewsReport, type NewsVisualPolicy } from "./newsVisualPolicy";
+
 export const NEWS_CAPTION_STYLE = "measured-phrases-v1";
 export const STOCK_NARRATION_PROTOCOL = "measured-speech-v1";
 
@@ -24,6 +27,13 @@ export function stockNarrationPresentation(aspect: "9:16" | "16:9") {
 
 export function newsPresentation(aspect: "9:16" | "16:9") {
   return { ...narrationPresentation(aspect), phoenix_news_caption_style: NEWS_CAPTION_STYLE, voice_rate: 1.08 };
+}
+
+const sensitiveNewsAudio = /\b(?:fatal\w*|murd\w*|assault\w*|shoot\w*|gunfire|bomb\w*|terror\w*|suicid\w*|hostage\w*|abuse\w*|famine|crash\w*|funeral\w*|bereavement)\b/i;
+
+export function newsAllowsNarrationBed(policy: NewsVisualPolicy | undefined, research: Pick<NewsResearch, "title" | "summary" | "text">, script = "") {
+  return policy === NEWS_MIXED_VISUAL_POLICY && !isSeriousNewsReport(research, script)
+    && !sensitiveNewsAudio.test(`${research.title} ${research.summary} ${script}`);
 }
 
 function supportsPresentationField(field: unknown, expected: string) {
