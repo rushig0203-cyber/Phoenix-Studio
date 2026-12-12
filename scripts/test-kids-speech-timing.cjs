@@ -5,6 +5,16 @@ require('ts-node').register({ transpileOnly: true, compilerOptions: { module: 'c
 require('tsconfig-paths').register({ baseUrl: path.resolve(__dirname, '..'), paths: { '@/*': ['src/*'] } });
 const { kidsVoicePlan, parseSpeechTiming, measuredKidsCaptionCues, regroupKidsPhraseCues, kidsSpeechPerformance, mergeBriefKidsCaptions } = require('../src/lib/kidsSpeechTiming');
 
+test('long illustrated beats cut at measured phrases without an overlong or truncated shot', () => {
+  const { bookShotCuts } = require('../src/lib/bookPictures');
+  const cuts = bookShotCuts(120, 478, [181, 286, 361], 24);
+  assert.deepEqual(cuts, [120, 286, 478]);
+  assert.deepEqual(bookShotCuts(24, 200, [110], 24), [24, 200]);
+  const longer = bookShotCuts(0, 800, [170, 310, 515, 652], 24);
+  assert.equal(longer.at(-1), 800);
+  assert.ok(longer.slice(1).every((frame, index) => frame - longer[index] >= 48 && frame - longer[index] <= 192));
+});
+
 test('visual scenes retain whole measured phrase boundaries instead of word-weighted durations', () => {
   const cue=(text,start,end)=>({text,start,end,duration:end-start});
   const scenes=['Bunny clapped once.','Bear waited.'], phrases=[cue(scenes[0],0,1),cue(scenes[1],1,10)];
@@ -29,7 +39,7 @@ test('scene regrouping rejects changed text, partial phrases, invalid timing and
   assert.equal(regroupKidsPhraseCues(Array(251).fill('Bunny clapped.'),phrases),null);
 });
 
-test('book exports use measured Windows speech without loading VoiceStudio or the cartoon renderer', {skip:process.platform!=='win32'}, async () => {
+test('book exports fall back to measured Windows speech and keep narration, captions and artwork aligned', {skip:process.platform!=='win32'}, async () => {
   const fs=require('node:fs'),os=require('node:os');
   const previous=process.cwd(),directory=fs.mkdtempSync(path.join(os.tmpdir(),'phoenix-scene-timing-test-'));
   const savedFetch=global.fetch,environment=Object.fromEntries(['PHOENIX_KIDS_STOCK_BACKGROUNDS','PHOENIX_FFMPEG_PATH','PHOENIX_FFPROBE_PATH'].map(key=>[key,process.env[key]]));
@@ -71,7 +81,7 @@ test('book exports use measured Windows speech without loading VoiceStudio or th
     provider.generateBookIllustration=async(_settings,{prompt,reference})=>{
       requests++;
       assert.match(prompt,/No words, titles/);
-      if (requests === 2) assert.match(prompt, /Redraw.*gardener raised a lantern.*Mock visual verdict/);
+      if (requests === 2) assert.match(prompt, /Redraw.*Parker raised a lantern.*Mock visual verdict/);
       assert.equal(Boolean(reference),requests===3 || requests===5);
       if(reference) assert.ok(reference.length<120000);
       const sharp=require("sharp");
@@ -82,7 +92,7 @@ test('book exports use measured Windows speech without loading VoiceStudio or th
       return {matches:verdicts!==1,reason:"Mock visual verdict"};
     };
     const bookScenes=[
-      {title:'A lantern in the garden',narration:'The gardener raised a lantern and walked along the path. The wind moved the leaves.',visualPrompt:'The gardener carries a warm lantern while stepping along a leafy stone path.',motion:'push'},
+      {title:'A lantern in the garden',narration:'Mr. Parker raised a lantern and walked along the path. The wind moved the leaves.',visualPrompt:'The gardener carries a warm lantern while stepping along a leafy stone path.',motion:'push'},
       {title:'The gate swings open',narration:'Beside the tall hedge, the gate swung open. She held it still until the wind died down.',visualPrompt:'The same gardener braces an open wooden gate against the wind beside a tall hedge.',motion:'pan-left'},
       {title:'The lantern comes home',narration:'She carried the lamp indoors and set it beside the door.',visualPrompt:'The same gardener puts the same warm lantern onto a shelf just inside the front door.',motion:'pull'},
     ];
@@ -94,8 +104,11 @@ test('book exports use measured Windows speech without loading VoiceStudio or th
     const bookDir=path.dirname(result.file);
     assert.equal(result.visualMode,'book-illustrations');
     const captionStyle=fs.readFileSync(path.join(bookDir,'captions.ass'),'utf8').split(/\r?\n/).find(line=>line.startsWith('Style: Caption,')).split(',');
-    assert.equal(captionStyle[15],'1','Book subtitles use a letter outline instead of a rectangle');
-    assert.match(captionStyle[6],/^&HFF/i,'Subtitle backdrop is fully transparent');
+    assert.equal(captionStyle[15],'1','Book subtitles use plain text without a rectangle');
+    assert.equal(captionStyle[16],'0','Book subtitles have no outline');
+    assert.ok(result.captions.some(caption => caption.includes('Mr. Parker')));
+    assert.ok(result.captions.every(caption => !/Mr\.$/.test(caption)));
+    assert.equal(result.postCopy,'Mr. Parker raised a lantern and walked along the path.');
     assert.equal(requests,5,'The rejected shot and a near duplicate are each remade once');
     assert.equal(verdicts,4);
     const bookTiming=JSON.parse(fs.readFileSync(path.join(bookDir,'audio-timing.json'),'utf8'));
@@ -105,7 +118,10 @@ test('book exports use measured Windows speech without loading VoiceStudio or th
     assert.deepEqual(result.visualSources,[]);
     assert.deepEqual(result.hashtags,['#BookAdaptation','#Storytelling']);
     const bookTimeline=fs.readFileSync(path.join(bookDir,'scenes.txt'),'utf8');
-    const sceneDurations=[...bookTimeline.matchAll(/^duration (\d+\.\d+)$/gm)].map(match=>Number(match[1]));
+    const shots=[...bookTimeline.matchAll(/^file 'book-shot-(\d+)(?:-\d+)?\.mp4'\r?\nduration (\d+\.\d+)$/gm)];
+    assert.ok(shots.length >= bookScenes.length);
+    assert.ok(shots.every(shot => Number(shot[2]) <= 8));
+    const sceneDurations=bookScenes.map((_,index)=>shots.filter(shot=>Number(shot[1])===index+1).reduce((duration,shot)=>duration+Number(shot[2]),0));
     const recorded=JSON.parse(fs.readFileSync(path.join(bookDir,'speech-timing.json'),'utf8'));
     const measuredScenes=measuredKidsCaptionCues(narration,parseSpeechTiming(recorded),bookTiming.sourceSeconds,bookTiming.sourceSeconds);
     assert.ok(measuredScenes);
@@ -120,7 +136,7 @@ test('book exports use measured Windows speech without loading VoiceStudio or th
     const reused=[];
     const {prepareBookPictures}=require('../src/lib/bookPictures');
     await prepareBookPictures({directory:bookDir,scenes:bookScenes,cues:measuredScenes,duration:bookTiming.sourceSeconds,width:720,height:1280,fps:24,onStage:async()=>{},encodeShot:async(...args)=>reused.push(args)});
-    assert.equal(reused.length,3);
+    assert.equal(reused.length,shots.length);
     assert.equal(requests,5,'Valid saved illustrations should resume without a new generation');
     assert.equal(verdicts,4,'Valid saved illustrations should resume without another verification');
     assert.ok(!fs.existsSync(path.join(bookDir,'music.wav')));

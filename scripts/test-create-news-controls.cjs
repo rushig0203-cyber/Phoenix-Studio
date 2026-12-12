@@ -27,6 +27,7 @@ function harness(name, fetch, props = {}) {
   const dependencies = { react: hooks, 'react/jsx-runtime': { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) },
     'lucide-react': {}, '@/components/ui/button': { Button: 'button' },
     './StudioActivity': { default: 'StudioActivity' },
+    './NewsIdeas': { default: 'NewsIdeas' },
     '@/lib/krishnaStory': krishna,
     '@/lib/bookLimits': pure('src/lib/bookLimits.ts'),
     '@/lib/creationIntent': intent,
@@ -107,7 +108,7 @@ test('an oversized book text file preserves the previously entered passage', asy
   };
   await importFile('too-long.txt', 'a'.repeat(BOOK_EXCERPT_MAX_CHARS + 1));
   assert.equal(excerpt().props.value, original);
-  assert.match(h.text, /Choose a complete passage of up to/);
+  assert.match(h.text, /Use up to [\d,]+ characters per story/);
   const passage = 'A raven opens the old wooden gate. '.repeat(170) + 'The gate finally closes.';
   await importFile('the-old-gate.md', passage);
   assert.equal(excerpt().props.value, passage);
@@ -300,6 +301,28 @@ test('manual Krishna titles preserve an intentionally chosen series',async()=>{
   h.submit();await h.flush();const request=JSON.parse(h.requests.at(-1).body);
   assert.equal(request.topic,krishna.KRISHNA_STORY_TITLE);assert.equal(request.batchCount,10);
 });
+test('News queues one selected report and Book remains the default', async () => {
+  const item = { id: 'a'.repeat(32), title: 'Airport pauses flights after an outage', summary: 'Fixture', url: 'https://www.bbc.co.uk/news/articles/example', publishedAt: '2026-11-08' };
+  const h = harness('AICreation', async () => Response.json({ draftIds: [draftId], count: 1 }));
+  assert.match(h.text, /Create book video/);
+  chooseSource(h, 'News');
+  h.submit();
+  await h.flush();
+  assert.equal(h.requests.length, 0);
+  const panel = nodes(h.tree).find(node => node.type === 'NewsIdeas');
+  panel.props.onChoose(item);
+  h.render();
+  assert.match(h.text, /Selected report ·\s+Airport pauses flights after an outage/);
+  assert.doesNotMatch(h.text, /Visual search brief|Use your own excerpt/);
+  h.submit();
+  await h.flush();
+  assert.equal(h.requests.length, 1);
+  const { requestId, ...body } = JSON.parse(h.requests[0].body);
+  assert.match(requestId, /^[a-f0-9-]+$/);
+  assert.deepEqual(body, { newsId: item.id, topic: item.title, creationType: 'general', autoDuration: true });
+  assert.match(h.started[0].message, /News video queued/);
+});
+
 test('news failures are visible and retryable, without losing earlier valid reports', async () => {
   let calls = 0;
   const item = { id: 'a', title: 'Verified fixture report', summary: 'Fixture', url: 'https://www.bbc.co.uk/news/articles/example', publishedAt: '2026-10-30' };

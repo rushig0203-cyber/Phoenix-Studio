@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import type { NewsIdea } from "@/lib/newsResearch";
-export default function NewsIdeas({ onChoose }: { onChoose: (idea: NewsIdea) => void }) {
+export default function NewsIdeas({ onChoose, selectedId, disabled = false }: { onChoose: (idea: NewsIdea) => void; selectedId?: string; disabled?: boolean }) {
   const [items, setItems] = useState<NewsIdea[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -29,10 +29,10 @@ export default function NewsIdeas({ onChoose }: { onChoose: (idea: NewsIdea) => 
     }
   }
   return <section aria-label="World news suggestions" className="mt-3 rounded-xl border p-4">
-    <div className="flex items-center justify-between gap-3"><h4 className="text-sm font-semibold">World news & international affairs</h4><button type="button" disabled={busy} onClick={() => void load()} className="rounded-lg border px-3 py-2 text-xs">{busy ? "Checking reports…" : items.length ? "Refresh reports" : "Find recent reports"}</button></div>
-    <p className="mt-2 text-xs text-[#657153]">Recent reporting—not a controversy score. Phoenix reads the selected report before writing; news claims remain attributed. Article text is sent to your selected writer. No paid news API or publisher video is used.</p>
+    <div className="flex items-center justify-between gap-3"><h4 className="text-sm font-semibold">Recent world news</h4><button type="button" disabled={busy || disabled} onClick={() => void load()} className="rounded-lg border px-3 py-2 text-xs">{busy ? "Checking reports…" : items.length ? "Refresh reports" : "Find recent reports"}</button></div>
+    <p className="mt-2 text-xs text-muted-foreground">Your writer reads the chosen BBC News report and credits it in the narration. Phoenix uses matching stock or labeled original illustrations.</p>
     {error ? <p role="alert" className="mt-2 text-sm text-red-800">{error}</p> : null}
     {notice ? <p role="status" className="mt-2 text-xs text-[#657153]">{notice}</p> : null}
-    <div className="mt-3 grid gap-3 sm:grid-cols-2">{items.map(item => <article key={item.id} className="rounded-lg border p-3 text-sm"><h5 className="font-medium">{item.title}</h5><p className="mt-1 text-xs">{item.summary}</p><a className="mt-2 block text-xs underline" href={item.url} target="_blank" rel="noreferrer">BBC News · {new Date(item.publishedAt).toLocaleDateString()}</a><button type="button" onClick={() => onChoose(item)} className="mt-2 rounded-lg bg-[#394a2a] px-3 py-2 text-xs text-white">Use this report</button></article>)}</div>
+    <div className="mt-3 grid gap-3 sm:grid-cols-2">{items.map(item => <article key={item.id} className="rounded-lg border p-3 text-sm"><h5 className="font-medium">{item.title}</h5><p className="mt-1 text-xs">{item.summary}</p><a className="mt-2 block text-xs underline" href={item.url} target="_blank" rel="noreferrer">BBC News · {new Date(item.publishedAt).toLocaleDateString()}</a><button type="button" disabled={disabled} aria-pressed={item.id === selectedId} onClick={() => onChoose(item)} className="mt-2 rounded-lg bg-primary px-3 py-2 text-xs text-primary-foreground">{item.id === selectedId ? "Selected" : "Use this report"}</button></article>)}</div>
   </section>;
 }

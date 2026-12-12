@@ -22,18 +22,18 @@ export function readNewsIllustration(value: unknown): NewsIllustration | undefin
 /** Original neutral objects, never a synthetic reconstruction of the reported event. */
 export function newsEditorialIllustration(research: NewsResearch, narration: string): NewsIllustration {
   const subjects: Array<[NewsIllustration["subject"], RegExp]> = [
-    ["legal", /\b(?:courts?|jail\w*|prison\w*|legal|judicial|convict\w*|lawsuit\w*)\b/i],
-    ["maritime", /\b(?:sea|ocean|boats?|ships?|ferr(?:y|ies)|maritime|coast\w*|harbou?r\w*|drown\w*|capsiz\w*)\b/i],
+    ["legal", /\b(?:courts?|jail\w*|prison\w*|legal|judicial|convict\w*|lawsuit\w*|rulings?|verdicts?|appeals?)\b/i],
+    ["maritime", /\b(?:sea|ocean|boats?|ships?|ferr(?:y|ies)|maritime|coast\w*|harbou?r\w*|ports?|drown\w*|capsiz\w*)\b/i],
     ["health", /\b(?:health|medical|hospital\w*|disease\w*|patient\w*|surgery|doctors?)\b/i],
-    ["transport", /\b(?:evacuat\w*|evacuees?|displac\w*|rail\w*|train\w*|airport\w*|aircraft|flight\w*|roads?|transport)\b/i],
+    ["transport", /\b(?:rail\w*|train\w*|airport\w*|aircraft|aviation|flight\w*|runways?|airplanes?|roads?|bridges?|buses|highways?|transport)\b/i],
     ["energy", /\b(?:electricity|energy|power|grid|substation\w*|solar|turbines?)\b/i],
     ["technology", /\b(?:cyber\w*|hack\w*|servers?|networks?|computers?|software|internet)\b/i],
-    ["weather", /\b(?:weather|heatwave\w*|temperatures?|storms?|rain|snow|flood\w*|drought\w*)\b/i],
+    ["weather", /\b(?:weather|heat\s*waves?|extreme heat|temperatures?|storms?|rain|snow|flood\w*|drought\w*)\b/i],
     ["infrastructure", /\b(?:city|cities|towns?|buildings?|government|parliament|elections?|war|attack\w*|airstrikes?|infrastructure)\b/i],
   ];
   const report = `${research.title} ${research.summary} ${research.text.slice(0, 3000)}`;
-  const supported = subjects.filter(([, pattern]) => pattern.test(report));
-  const subject = supported.find(([, pattern]) => pattern.test(narration))?.[0] ?? supported[0]?.[0] ?? "documents";
+  const subject = subjects.map(([name, pattern]) => ({ name, mention: pattern.test(report) ? narration.search(pattern) : -1 }))
+    .filter(({ mention }) => mention >= 0).sort((left, right) => left.mention - right.mention)[0]?.name ?? "documents";
   return { kind: "editorial-2d-v1", subject, label: "Illustration" };
 }
 
@@ -166,8 +166,13 @@ export function newsFootageMetadataIssue(description: string, query: string, res
 }
 
 /** Literal alternatives only for contexts supported by the headline and summary. */
-export function newsContextSearches(research: NewsResearch, narration: string) {
-  return reportStockContexts(research)
+export function newsContextSearches(research: NewsResearch, narration: string, matchScene = false) {
+  const contexts = reportStockContexts(research);
+  const scene = matchScene ? contexts.map(context => {
+    const mentioned = [narration.search(context.report), narration.search(context.query)].filter(index => index >= 0);
+    return { context, index: mentioned.length ? Math.min(...mentioned) : -1 };
+  }).filter(match => match.index >= 0).sort((left, right) => left.index - right.index)[0]?.context : undefined;
+  return (matchScene ? scene ? [scene] : [] : contexts)
     .sort((a, b) => Number(b.report.test(narration)) - Number(a.report.test(narration)))
     .flatMap(context => context.searches ?? [])
     .filter(query => !newsStockQueryIssue(query, research));

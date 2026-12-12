@@ -6,7 +6,8 @@ param(
   [string]$VoicePlanFile = "",
   [string]$TimingFile = "",
   [string]$Language = "",
-  [switch]$Song
+  [switch]$Song,
+  [switch]$StoryNarrator
 )
 
 $ErrorActionPreference = "Stop"
@@ -25,7 +26,7 @@ try {
     $voiceLanguage = if ($Language -match '^(hi|Hindi)(-|$)' -or $text -match '[\u0900-\u097f]') { 'hi' } else { 'en' }
     $friendlyVoice = $speaker.GetInstalledVoices() |
       Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.TwoLetterISOLanguageName -eq $voiceLanguage } |
-      Sort-Object { $_.VoiceInfo.Gender -ne 'Female' } |
+      Sort-Object { $_.VoiceInfo.Gender -ne $(if ($StoryNarrator) { 'Male' } else { 'Female' }) } |
       ForEach-Object { $_.VoiceInfo } |
       Select-Object -First 1
     if (-not $friendlyVoice) { throw "No installed Windows voice supports '$voiceLanguage'. Install its free speech pack or use the installed VoiceStudio engine; no online voice was substituted." }

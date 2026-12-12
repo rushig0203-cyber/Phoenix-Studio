@@ -560,11 +560,107 @@ test('a long book excerpt needs full coverage and repairs a compressed plan just
     const { BOOK_PLAN_VERSION } = require('../src/lib/bookAdaptation');
     const [draft] = await drafts.createCreationDrafts([{ ...input(), topic: 'The Red Bell', creationType: 'children-story',
       duration: 60, autoDuration: true, reviewMode: 'final', bookExcerpt: excerpt, bookScenes: scenes, bookPlanVersion: BOOK_PLAN_VERSION }]);
-    await drafts.processNextCreationDraft();
+    const resources = require('../src/lib/renderResources');
+    const resourceStatus = resources.heavyWorkStatus;
+    resources.heavyWorkStatus = async () => ({ waitingForMemory: false });
+    try { await drafts.processNextCreationDraft(); }
+    finally { resources.heavyWorkStatus = resourceStatus; }
     const saved = read().find(item => item.id === draft.id);
     assert.equal(saved.status, 'APPROVED', saved.error);
     assert.equal(JSON.parse((await generation.listGenerationJobs())[0].requestJson).script, narration);
   } finally { writer.generateWritingModel = generate; }
+});
+
+test('one long book submission preserves every word, queues numbered parts once, and retries only the failed part', async () => {
+  const kids = require('../src/lib/kidsRenderer'), settings = require('../src/lib/writingSettings'), writer = require('../src/lib/writingModel');
+  const { splitBookStory } = require('../src/lib/bookAdaptation');
+  const available = kids.kidsRendererAvailable, readSettings = settings.readWritingSettings, generate = writer.generateWritingModel;
+  kids.kidsRendererAvailable = async () => true;
+  settings.readWritingSettings = () => ({ provider: 'groq', apiKey: 'fixture-key', freePlanConfirmed: true });
+  const excerpt = [
+    'On a cold morning, Mrs. Vale collected Mara and Ben beside the old bell and handed them a bright lantern for the crossing.',
+    ...Array.from({ length: 14 }, (_, index) =>
+      'Mara in her red coat carried the lantern past quay ' + (index + 1) + ' while Ben checked the water for the missing boat. Élise stayed by the road and made a mark on her map.',
+    ),
+    'At the end of the dock, the missing crew stepped safely back onto land. Their lantern still lit the steps as they climbed toward',
+  ].join('\r\n\r\n');
+  const normalized = value => value.replace(/\s+/g, ' ').trim();
+  const parts = splitBookStory(excerpt);
+  assert.ok(parts.length >= 2);
+  assert.equal(parts.join(''), excerpt, 'Source cuts must retain whitespace, punctuation, and the entire last passage');
+  assert.ok(parts.at(-1).endsWith('climbed toward'));
+  assert.ok(parts.every(part => part.trim().split(/\s+/).length >= 25), 'No tiny trailing episode');
+  let blockFinalPart = true;
+  const covered = new Map();
+  writer.generateWritingModel = async body => {
+    const { title, sections } = sourceSections(body.prompt);
+    assert.equal(title, 'The lantern crossing');
+    if (body.format.properties?.opening) {
+      const part = parts.findIndex(value => normalized(value) === normalized(sections.join(' '))) + 1;
+      assert.ok(part, 'Coverage review must see exactly its own source, including the final unfinished phrase');
+      covered.set(part, sections);
+      return Response.json({ response: JSON.stringify({ opening: true, ending: true, faithful: true, issues: [] }) });
+    }
+    const part = Number(/Illustrate only Part (\d+) of \d+/u.exec(body.prompt)?.[1]);
+    if (!part) throw new Error('Missing numbered part prompt');
+    if (part === parts.length && blockFinalPart) throw new Error('Fixture writer paused the last part');
+    if (part > 1) assert.match(body.prompt, /Prior part appearance reference/);
+    assert.match(body.prompt, /10 to 21 words per scene/);
+    const firstScene = Number(/covering scene (\d+) through/u.exec(body.prompt)?.[1]);
+    const scenes = sections.map((section, index) => {
+      const number = firstScene + index;
+      const narration = section.match(/[\p{L}\p{N}]+/gu).slice(0, 14).join(' ') + '.';
+      return { title: 'Crossing scene ' + number, narration, motion: 'push', sectionNumber: number,
+        visualPrompt: 'A hand-painted book illustration of scene ' + number + ' showing exactly what this spoken line describes: ' + narration };
+    });
+    return Response.json({ response: JSON.stringify({ scenes }) });
+  };
+  try {
+    const route = require('../src/app/api/generations/route');
+    const requestId = crypto.randomUUID();
+    const send = bookExcerpt => route.POST(new Request('http://localhost/api/generations', {
+      method: 'POST', headers: { origin: 'http://localhost' }, body: JSON.stringify({ topic: 'The lantern crossing', bookExcerpt, requestId }),
+    }));
+    const first = await send(excerpt);
+    assert.equal(first.status, 201);
+    const { draftIds, count } = await first.json();
+    assert.equal(count, parts.length);
+    assert.deepEqual((await (await send(excerpt)).json()).draftIds, draftIds);
+    assert.equal((await send(excerpt.replace('bright lantern', 'white lantern'))).status, 409);
+    assert.equal((await send(excerpt.slice(0, 350))).status, 409);
+    const queued = read();
+    assert.deepEqual(queued.map(draft => draft.id), draftIds);
+    assert.equal(queued.map(draft => draft.input.bookExcerpt).join(''), excerpt);
+    assert.deepEqual(queued.map(draft => draft.input.seriesId), parts.map(() => requestId));
+    assert.deepEqual(queued.map(draft => draft.input.episodeNumber), parts.map((_, index) => index + 1));
+    assert.ok(queued.every((draft, index) => draft.input.episodeCount === parts.length && draft.input.topic.endsWith('Part ' + (index + 1))));
+    for (const ignored of parts) await drafts.processNextCreationDraft();
+    const failed = read().at(-1);
+    assert.equal(failed.status, 'FAILED', failed.error);
+    assert.match(failed.error, /paused the last part/);
+    assert.equal(failed.input.bookExcerpt, parts.at(-1));
+    assert.equal((await generation.listGenerationJobs()).length, parts.length - 1);
+    blockFinalPart = false;
+    await drafts.changeDraftStatus(failed.id, failed.version, 'retry');
+    await drafts.processNextCreationDraft();
+    await drafts.processNextCreationDraft();
+    assert.equal(covered.size, parts.length);
+    const jobs = (await generation.listGenerationJobs()).map(job => JSON.parse(job.requestJson))
+      .sort((left, right) => left.episodeNumber - right.episodeNumber);
+    assert.equal(jobs.length, parts.length);
+    assert.deepEqual(jobs.map(job => job.requestId), draftIds);
+    for (const job of jobs) {
+      assert.equal(job.bookExcerpt, undefined);
+      assert.equal(job.seriesId, requestId);
+      assert.equal(job.sceneNarration.join(' '), job.script);
+      assert.deepEqual(job.sceneNarration, job.bookScenes.map(scene => scene.narration));
+      assert.ok(job.bookScenes.every(scene => scene.visualPrompt.endsWith(scene.narration)));
+    }
+  } finally {
+    kids.kidsRendererAvailable = available;
+    settings.readWritingSettings = readSettings;
+    writer.generateWritingModel = generate;
+  }
 });
 
 test('book coverage rejects reordered scenes and an invented ending after one repair', async () => {

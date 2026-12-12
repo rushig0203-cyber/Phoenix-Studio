@@ -103,6 +103,20 @@ test('fallback subjects follow each supported narration section without people o
   assert.equal(policy.readNewsIllustration({ kind: 'editorial-2d-v1', subject: 'legal', label: 'Illustration', prompt: 'Invent a courtroom' }), undefined);
 });
 
+test('multi-topic reports keep stock searches and illustration fallbacks with the same spoken beat', async () => {
+  const research = { title: 'Airport suspends flights after grid failure', summary: 'Airport flights were interrupted while the electricity grid was repaired.',
+    text: 'Airport traffic was reduced. Power stations started repairs. The cause remains unclear.' };
+  const speech = 'The airport suspended flights. Power stations started repairs. The cause remains unclear.';
+  const h = harness();
+  const result = await h.preparation.prepareStockCreation({ ...input, topic: research.title, research, script: speech, duration: 18 });
+  assert.equal(result.scenes.map(scene => scene.narration).join(' '), speech);
+  assert.deepEqual(plain(result.scenes.map(scene => scene.illustration.subject)), ['transport', 'energy', 'documents']);
+  assert.match(h.calls.search[0][0], /airport|airplane/);
+  assert.ok(h.calls.search.every(([query]) => /airport|airplane|power station|electricity substation/.test(query)));
+  assert.equal(h.calls.photos, 0);
+  assert.equal(h.calls.writer, 0);
+});
+
 test('completion accepts only exact approved illustration metadata and rejects stock substitution', () => {
   const h = harness();
   const illustration = policy.newsEditorialIllustration(research, narration);

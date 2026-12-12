@@ -111,7 +111,7 @@ export async function createStockStoryboard(input: { topic: string; script: stri
   if (input.research && input.newsVisualPolicy === NEWS_MIXED_VISUAL_POLICY) {
     // Supported literal contexts avoid another model call that can repeat an unsafe event query.
     return beats.map((narration, index) => {
-      const searches = newsContextSearches(input.research!, narration);
+      const searches = newsContextSearches(input.research!, narration, true);
       if (searches.length) return { narration, query: searches[index % searches.length] };
       const illustration = newsEditorialIllustration(input.research!, narration);
       return { narration, query: newsIllustrationQuery(illustration), illustration };

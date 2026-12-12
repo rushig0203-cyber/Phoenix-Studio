@@ -140,7 +140,7 @@ export async function selectAutomaticFootage(scenes: DraftScene[], duration: num
     };
     let best = await search();
     if (!best && research && !footageUnavailable && (repairQueries || newsPolicy === NEWS_MIXED_VISUAL_POLICY)) {
-      const alternatives = newsContextSearches(research, scene.narration).filter(query => query !== scene.query.toLowerCase()).slice(0, 2);
+      const alternatives = newsContextSearches(research, scene.narration, newsPolicy === NEWS_MIXED_VISUAL_POLICY).filter(query => query !== scene.query.toLowerCase()).slice(0, 2);
       for (const query of alternatives) {
         await onScene(selected, `Checking report context ${index + 1}/${selected.length}: ${query}`);
         best = rankFootage(await readFootage(query, aspect, true, 1, 30), query, minimum, aspect, used, selected[index - 1]?.footage, research)[0];

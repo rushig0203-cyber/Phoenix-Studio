@@ -42,6 +42,24 @@ class TestEditorialIllustrations(unittest.TestCase):
                     fingerprints.add(hashlib.sha256(filename.read_bytes()).hexdigest())
             self.assertEqual(len(fingerprints), 18, "Each subject and aspect has its own original composition")
 
+    def test_illustration_changes_the_visible_object_with_the_spoken_context(self):
+        from PIL import Image, ImageChops
+        cases = [
+            ("transport", "Rail services were paused.", "The airport suspended flights."),
+            ("transport", "Rail services were paused.", "The bridge remained closed to road traffic."),
+            ("weather", "Forecasters warned of storms.", "The region remains under an extreme heat warning."),
+        ]
+        with tempfile.TemporaryDirectory(prefix="phoenix-editorial-context-") as directory:
+            for subject, earlier, later in cases:
+                with self.subTest(scene=later):
+                    illustration = {"kind": "editorial-2d-v1", "subject": subject, "label": "Illustration"}
+                    paths = [Path(directory) / f"scene-{index}.png" for index in range(2)]
+                    for filename, speech in zip(paths, (earlier, later)):
+                        self.renderer["render_editorial_illustration"](illustration, speech, filename, (360, 640))
+                    with Image.open(paths[0]) as first, Image.open(paths[1]) as second:
+                        changed = ImageChops.difference(first.crop((60, 160, 300, 460)), second.crop((60, 160, 300, 460)))
+                        self.assertGreater(sum(pixel != (0, 0, 0) for pixel in changed.getdata()), 5000)
+
     def test_exact_metadata_rejects_fabricated_images_prompts_and_unlabelled_depictions(self):
         valid = {"kind": "editorial-2d-v1", "subject": "legal", "label": "Illustration"}
         self.assertEqual(self.renderer["editorial_illustration"](valid), valid)

@@ -1,1 +1,2 @@
-export const BOOK_EXCERPT_MAX_CHARS = 10_000;
+export const BOOK_EXCERPT_MAX_CHARS = 40_000;
+export const BOOK_PART_MAX_CHARS = 10_000;

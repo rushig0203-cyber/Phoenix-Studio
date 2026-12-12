@@ -623,7 +623,7 @@ new file mode 100644
 index 0000000..b2d0bd1
 --- /dev/null
 +++ b/app/services/phoenix_storyboard.py
-@@ -0,0 +1,1097 @@
+@@ -0,0 +1,1123 @@
 +"""Narration-timed approved stock and explicit original editorial illustrations."""
 +
 +import hashlib
@@ -851,6 +851,25 @@ index 0000000..b2d0bd1
 +        else:
 +            line((-325, -230, 185, -230), ink, 12)
 +            rect((-330, 285, 310, 315), accent, radius=5)
++    elif subject == "transport" and re.search(r"\b(?:airports?|aircraft|aviation|flights?|runways?|airplanes?)\b", narration, re.I):
++        # Parked aircraft and runway geometry convey context without reenacting an incident.
++        poly([(-120, 70), (155, 70), (420, 345), (-420, 345)], "#708C96")
++        for start, end in ((95, 125), (165, 208), (260, 320)):
++            line((0, start, 0, end), "#F7FAF7", 9)
++        poly([(-330, -85), (-260, -80), (-290, -160), (-238, -160), (-145, -80), (222, -80),
++              (306, -46), (324, -18), (230, 7), (-305, 7), (-337, -22)], ink)
++        poly([(-40, -45), (107, -45), (-55, 112), (-134, 112)], blue)
++        poly([(209, -79), (251, -64), (283, -47), (207, -47)], pale)
++        for x in range(-135, 165, 39):
++            ellipse((x, -63, x + 13, -50), pale)
++    elif subject == "transport" and re.search(r"\b(?:roads?|bridges?|buses|highways?|streets?)\b", narration, re.I):
++        poly([(-405, 280), (-155, 20), (-50, -230), (108, -230), (170, 35), (405, 280), (435, 355), (-435, 355)], blue)
++        poly([(-383, 310), (-132, 42), (-35, -202), (88, -202), (147, 56), (385, 310)], ink)
++        for x, y, distance in ((25, -153, 27), (20, -94, 35), (9, -15, 47), (0, 90, 70), (-1, 231, 62)):
++            line((x, y, x-4, y+distance), "#F2E1A2", 7)
++        for x in (-315, 320):
++            line((x, 275, x, 168), blue, 10)
++            ellipse((x-20, 150, x+20, 190), accent)
 +    elif subject == "transport":
 +        line((-365, 285, 365, 285), ink, 14)
 +        line((-365, 325, 365, 325), ink, 8)
@@ -881,6 +900,13 @@ index 0000000..b2d0bd1
 +        line((-335, -105, 320, -105), blue, 4)
 +        rect((-105, 130, 105, 290), accent, ink, 8)
 +        rect((-75, 165, 75, 255), pale, radius=6)
++    elif subject == "weather" and re.search(r"\b(?:heatwaves?|heat\s+waves?|extreme heat|high temperatures?|drought\w*)\b", narration, re.I):
++        ellipse((-178, -305, 178, 52), accent)
++        for i in range(3):
++            y = 83 + i*52
++            line((-212, y, -130, y-22, -48, y, 34, y-22, 116, y, 198, y-22), blue, 8)
++        poly([(-382, 270), (-218, 212), (-44, 252), (170, 227), (381, 278), (381, 323), (-382, 323)], "#B98D63")
++        line((-382, 325, 380, 325), pale, 6)
 +    elif subject == "weather":
 +        ellipse((-270, -260, 50, 60), accent)
 +        for x, y, r in ((-85, -65, 145), (55, -135, 180), (210, -40, 125)):

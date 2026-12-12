@@ -52,6 +52,12 @@ async function mutate<T>(fn: (drafts: CreationDraft[]) => T | Promise<T>) {
 export async function createCreationDrafts(inputs: GenerationInput[], automaticBook = false) {
   return mutate(drafts => inputs.map((input, index) => {
     input = { ...input, reviewMode: input.reviewMode || "final" };
+    if (index === 0 && input.requestId) {
+      const saved = drafts.filter(draft => draft.requestKey.startsWith(input.requestId + ":"));
+      if ((input.bookExcerpt || saved.some(draft => draft.input.bookExcerpt)) && saved.length && saved.length !== inputs.length) {
+        throw new DraftConflict("This request already saved a different book passage. Start a new creation; the saved parts were kept.");
+      }
+    }
     const requestKey = `${input.requestId || crypto.randomUUID()}:${index}`;
     const existing = drafts.find(d => d.requestKey === requestKey);
     if (existing) {
@@ -318,7 +324,15 @@ export async function processNextCreationDraft() {
       const preparePlan = async () => {
         if (isBook) {
           if (draft.input.bookStoryId && !savedBookScenes) throw new Error("This saved book plan is incomplete. Create a new automatic book video.");
-          const bookScenes = savedBookScenes ?? await writeBookAdaptation(draft.input.topic, draft.input.bookExcerpt!);
+          const { seriesId, seriesTitle, episodeNumber, episodeCount } = draft.input;
+          const previousVisual = seriesId && episodeNumber && episodeNumber > 1
+            ? all.find(previous => previous.input.seriesId === seriesId
+              && previous.input.episodeNumber === episodeNumber - 1)?.input.bookScenes?.at(-1)?.visualPrompt
+            : undefined;
+          const bookPart = seriesId && episodeNumber && episodeCount
+            ? { number: episodeNumber, total: episodeCount, previousVisual }
+            : undefined;
+          const bookScenes = savedBookScenes ?? await writeBookAdaptation(seriesTitle || draft.input.topic, draft.input.bookExcerpt!, bookPart);
           script = bookScenes.map(scene => scene.narration).join(" ");
           draft.input = { ...draft.input, bookScenes, bookPlanVersion: BOOK_PLAN_VERSION, script, scriptOrigin: draft.input.bookStoryId ? undefined : "local-model" };
           draft.scenes = bookScenes.map(scene => ({ narration: scene.narration, query: "" }));

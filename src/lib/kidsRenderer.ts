@@ -460,13 +460,21 @@ async function createStoryContent(input: KidsRenderInput, guidance: CreativeGuid
   return fallbackStory(input,guidance);
 }
 
-function captionChunks(script: string, type: KidsRenderInput["creationType"], requestedMaximum=10) {
+const bookHonorific = /^(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr)\.$/iu;
+
+function bookSentences(text: string) {
+  const masked = text.replace(/\b(Mr|Mrs|Ms|Dr|Prof|Sr|Jr)\./giu, "$1_");
+  return [...new Intl.Segmenter("en", { granularity: "sentence" }).segment(masked)]
+    .map(({ index, segment }) => text.slice(index, index + segment.length));
+}
+
+function captionChunks(script: string, type: KidsRenderInput["creationType"], requestedMaximum=10, book = false) {
   const units = type === "children-song"
     ? script.split(/\r?\n/)
-    : script.split(/(?<=[.!?।॥])\s+/);
+    : book ? bookSentences(script) : script.split(/(?<=[.!?।॥])\s+/);
   const chunks: string[] = [];
-  const maximumWords = Math.max(5,Math.min(type === "children-song" ? 10 : 12,requestedMaximum));
-  const maximumCharacters = type === "children-song" ? 62 : 70;
+  const maximumWords = Math.max(5, Math.min(book ? 8 : type === "children-song" ? 10 : 12, requestedMaximum));
+  const maximumCharacters = book ? 52 : type === "children-song" ? 62 : 70;
   for (const raw of units) {
     const clean = raw.replace(/^\s*(?:[-*#]+|\d+[.)])\s*/, "").replace(/\s+/g, " ").trim();
     if (!clean) continue;
@@ -476,8 +484,9 @@ function captionChunks(script: string, type: KidsRenderInput["creationType"], re
     for (const word of words) {
       const candidate = [...current, word].join(" ");
       if (current.length && (current.length >= maximumWords || candidate.length > maximumCharacters)) {
+        const title = book && current.length > 1 && bookHonorific.test(current.at(-1)!) ? current.pop() : undefined;
         unitChunks.push(current);
-        current = [word];
+        current = title ? [title, word] : [word];
       } else {
         current.push(word);
       }
@@ -485,7 +494,7 @@ function captionChunks(script: string, type: KidsRenderInput["creationType"], re
     if (current.length) unitChunks.push(current);
     const last = unitChunks.at(-1);
     const previous = unitChunks.at(-2);
-    while (last && previous && last.length < 3 && previous.length > 4) {
+    while (!book && last && previous && last.length < 3 && previous.length > 4) {
       last.unshift(previous.pop() as string);
     }
     chunks.push(...unitChunks.map((wordsInChunk) => wordsInChunk.join(" ")));
@@ -685,7 +694,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding
-Style: Caption,${font},${fontSize},&H00FFFFFF,&H000000FF,&H00151B25,&HFF000000,-1,0,0,0,100,100,0,0,1,2,0,${bottom ? 2 : 8},42,42,${verticalMargin},1
+Style: Caption,${font},${fontSize},&H00FAFAFA,&H000000FF,&HFF000000,&H69000000,0,0,0,0,100,100,0,0,1,0,2,${bottom ? 2 : 8},42,42,${verticalMargin},1
 
 [Events]
 Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
@@ -881,7 +890,7 @@ export async function renderKidsVideo(
   if (sceneNarration?.length && sceneNarration.join(" ").replace(/\s+/g, " ").trim() !== script.replace(/\s+/g, " ")) throw new Error("The approved visual scenes do not match the narration. Reopen the draft.");
   // Keep approved scene boundaries between independently synthesized phrases.
   const captions = (sceneNarration?.length ? sceneNarration : [script])
-    .flatMap(scene => captionChunks(scene, input.creationType, managerGuidance.maxCaptionWords));
+    .flatMap(scene => captionChunks(scene, input.creationType, managerGuidance.maxCaptionWords, Boolean(bookScenes)));
   await fs.writeFile(path.join(directory, "narration.txt"), script, "utf8");
   const cast = bookScenes ? null : castFor(input.topic);
   const speechTimingPath = path.join(directory, "speech-timing.json");
@@ -903,7 +912,10 @@ export async function renderKidsVideo(
     "-Rate", "0",
   ];
   if (!song) voiceArgs.push("-VoicePlanFile", voicePlanPath, "-TimingFile", speechTimingPath);
-  if (bookScenes && input.language) voiceArgs.push("-Language", input.language);
+  if (bookScenes) {
+    voiceArgs.push("-StoryNarrator");
+    if (input.language) voiceArgs.push("-Language", input.language);
+  }
   if (input.voice && input.voice !== "local-windows-voice") voiceArgs.push("-Voice", input.voice);
   const voiceTimeoutMs = clamp(Math.ceil(60_000 + requestedSeconds * 750), 90_000, 300_000);
   let studioVoice: Awaited<ReturnType<typeof synthesizeVoiceStudio>> = null;
@@ -911,8 +923,13 @@ export async function renderKidsVideo(
     if (song) {
       await run(ffmpeg, ["-y", "-hide_banner", "-loglevel", "error", ...FFMPEG_FILTER_RESOURCE_ARGS, "-threads", "1", "-i", songAudioPath(input.songAudioId!), ...(input.autoDuration ? [] : ["-t", String(requestedSeconds)]), "-vn", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", narration], { timeoutMs: voiceTimeoutMs });
     } else {
-      // Book scenes use whole spoken passages with measured word onsets for short subtitles.
-      if (!bookScenes && (!input.voice || input.voice === "local-windows-voice")) studioVoice = await synthesizeVoiceStudio(captions, narration, input.language);
+      if (!input.voice || input.voice === "local-windows-voice") {
+        try { studioVoice = await synthesizeVoiceStudio(captions, narration, input.language); }
+        catch (error) {
+          if (!bookScenes) throw error;
+          // The local Windows narrator can finish under a tighter memory budget.
+        }
+      }
       if (!studioVoice && studioStory?.language === "Hindi") throw new Error("Install and enable the free VoiceStudio Hindi voice before rendering this Hindi story.");
       if (!studioVoice) await run(windowsPowerShell, voiceArgs, { timeoutMs: voiceTimeoutMs });
     }
@@ -938,7 +955,7 @@ export async function renderKidsVideo(
       || studioVoice && measuredCues && regroupKidsPhraseCues(sceneNarration, measuredCues)
     : null;
   if (bookScenes && (!measuredCues || !measuredScenes)) {
-    throw new BookIllustrationQualityError("Windows voice could not match the caption and scene words to the recording. The book adaptation is saved.");
+    throw new BookIllustrationQualityError("The narrator could not match the caption and scene words to the recording. The book adaptation is saved.");
   }
   const cues = bookScenes && measuredScenes
     ? measuredScenes.flatMap(scene => mergeBriefKidsCaptions(spokenCues.filter(cue => cue.start >= scene.start - .000001 && cue.start < scene.end - .000001)))
@@ -976,14 +993,15 @@ export async function renderKidsVideo(
     console.warn("[kids-renderer] Pixabay animation fallback", error instanceof Error ? error.message : error);
   }
 
+  let bookVisuals: Awaited<ReturnType<typeof prepareBookPictures>> | undefined;
   if (bookScenes) {
     await onProgress(38, input.bookStoryId ? "Preparing the illustrated scenes" : `Drawing ${bookScenes.length} book scenes`);
-    await prepareBookPictures({
-      directory, scenes: bookScenes, bookStoryId: input.bookStoryId, cues: measuredScenes!, duration: targetSeconds, width, height, fps: outputFps,
+    bookVisuals = await prepareBookPictures({
+      directory, scenes: bookScenes, bookStoryId: input.bookStoryId, cues: measuredScenes!, phraseCues: cues, duration: targetSeconds, width, height, fps: outputFps,
       onStage: stage => onProgress(38, stage),
-      async encodeShot(image, video, frames, motion) {
+      async encodeShot(image, video, frames, motion, detail) {
         const progress = "on/" + Math.max(1, frames - 1);
-        const zoom = motion === "push" ? "1.035+.095*"+progress : motion === "pull" ? "1.13-.095*"+progress : "1.10";
+        const zoom = detail ? "1.24-.05*" + progress : motion === "push" ? "1.035+.095*"+progress : motion === "pull" ? "1.13-.095*"+progress : "1.10";
         const center = motion === "pan-left" ? ".82-.64*"+progress : motion === "pan-right" ? ".18+.64*"+progress : ".5";
         const filter = "scale="+(width*2)+":"+(height*2)+",zoompan=z="+zoom+":x=(iw-iw/zoom)*("+center+"):y=(ih-ih/zoom)*.46:d="+frames+":s="+width+"x"+height+":fps="+outputFps+",setsar=1";
         await run(ffmpeg, ["-hide_banner", "-loglevel", "error", "-y", ...FFMPEG_FILTER_RESOURCE_ARGS, "-threads", "1",
@@ -1098,8 +1116,8 @@ export async function renderKidsVideo(
     ? `${animationBackground.credits.length} licensed moving Pixabay scenery backgrounds with articulated original characters`
     : "original 2D animation with moving limbs, expressions, and caption-matched action props";
   const timingNote = studioVoice ? "Caption starts use measured VoiceStudio phrase boundaries." : measuredCues ? "Caption starts use measured speech-engine word events." : "Caption timings are word-weighted estimates, not measured word alignment.";
-  const reason = bookScenes
-    ? `${textCheck.reason} ${bookScenes.length} checked 2D story illustrations with camera motion and local narration. ${timingNote} Review the adaptation and visuals before posting.`
+  const reason = bookVisuals
+    ? `${textCheck.reason} ${bookVisuals.shots} shots using ${bookVisuals.illustrations} checked illustrations with local narration. ${timingNote} Review the adaptation and visuals before posting.`
     : `${textCheck.reason} Render: ${visualDescription}, ${finalDuration.toFixed(1)}-second ${rendered.video.codec_name}/${rendered.audio.codec_name} MP4. ${song ? generatedSong ? "Uses generated audio at its original pitch and speed. " : "Uses supplied audio at its original pitch and speed. " : ""}${timingNote} ${performanceFrames ? "Cast mouths follow the recorded speech visemes." : "Measured mouth events were unavailable."} Needs your visual and listening review.`;
   return {
     file: output,
@@ -1107,7 +1125,7 @@ export async function renderKidsVideo(
     script,
     captions: cues.map(cue => cue.text),
     hashtags: hashtags(input),
-    postCopy: (song ? captions.find(line => line.length >= 15) : script.match(/^[^.!?।]+[.!?।]/u)?.[0])?.trim() || input.topic,
+    postCopy: (song ? captions.find(line => line.length >= 15) : bookScenes ? bookSentences(script)[0] : script.match(/^[^.!?।]+[.!?।]/u)?.[0])?.trim() || input.topic,
     score: textCheck.score,
     reason,
     width,

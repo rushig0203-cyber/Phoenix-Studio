@@ -17,7 +17,7 @@ import { createCreationDrafts, DraftConflict } from "@/lib/creationDrafts";
 import { localSingingStatus } from "@/lib/localSinging";
 import { assertLocalRequest } from "@/lib/localRequest";
 import { readWritingSettings } from "@/lib/writingSettings";
-import { bookExcerptSchema } from "@/lib/bookAdaptation";
+import { bookExcerptSchema, splitBookStory } from "@/lib/bookAdaptation";
 import { researchNews } from "@/lib/newsResearch";
 import { buildKidsStorySeries, inventKidsIdea, kidsRendererAvailable } from "@/lib/kidsRenderer";
 import { HINDI_KRISHNA_STORY_TITLE, KRISHNA_STORY_TITLE, krishnaStoryPreset } from "@/lib/krishnaStory";
@@ -82,10 +82,17 @@ export async function POST(request: Request) {
 
     const data = parsed.data;
     const isBook = data.autoBook || Boolean(data.bookExcerpt);
+    let bookParts: string[] = [];
     if (isBook) {
       const invalidSource = data.autoBook ? Boolean(data.bookExcerpt || data.topic.trim()) : data.topic.trim().length < 3;
       if (invalidSource || data.newsId || data.recommendationId || data.script?.trim() || data.visualTerms?.length || data.autoIdea || data.batchCount !== 1) {
         return NextResponse.json({ error: "Use automatic book selection or submit one excerpt with a title." }, { status: 400 });
+      }
+      if (data.bookExcerpt) {
+        try { bookParts = splitBookStory(data.bookExcerpt); }
+        catch (error) {
+          return NextResponse.json({ error: error instanceof Error ? error.message : "This story could not be split." }, { status: 400 });
+        }
       }
       data.creationType = "children-story"; // Reuse the local timed-speech and rendering worker.
       data.autoDuration = true;
@@ -209,7 +216,17 @@ export async function POST(request: Request) {
     } satisfies Omit<GenerationInput, "topic">;
 
     let inputs: GenerationInput[];
-    if (data.batchCount === 10) {
+    if (bookParts.length > 1) {
+      inputs = bookParts.map((bookExcerpt, index) => ({
+        ...common,
+        bookExcerpt,
+        topic: baseTopic.slice(0, 105).trimEnd() + " · Part " + (index + 1),
+        seriesId: requestId,
+        seriesTitle: baseTopic,
+        episodeNumber: index + 1,
+        episodeCount: bookParts.length,
+      }));
+    } else if (data.batchCount === 10) {
       const seriesId = crypto.randomUUID();
       const seriesTitle = baseTopic;
       inputs = buildKidsStorySeries(baseTopic, 10).map((episode) => ({

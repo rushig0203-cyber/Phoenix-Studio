@@ -15,6 +15,23 @@ const noFile = (error: unknown) => (error as NodeJS.ErrnoException).code === "EN
 
 export class BookIllustrationQualityError extends Error {}
 
+/** Fit long illustrated beats within eight seconds per camera angle, using spoken phrase starts where they fit. */
+export function bookShotCuts(start: number, end: number, phraseStarts: number[], fps: number) {
+  const maximum = Math.round(8 * fps), minimum = Math.round(2 * fps);
+  const count = Math.ceil((end - start) / maximum);
+  const cuts = [start];
+  for (let index = 1; index < count; index++) {
+    const previous = cuts.at(-1)!;
+    const low = Math.max(previous + minimum, end - maximum * (count - index));
+    const high = Math.min(previous + maximum, end - minimum * (count - index));
+    const ideal = Math.round(start + (end - start) * index / count);
+    const nearest = phraseStarts.filter(frame => frame >= low && frame <= high && Math.abs(frame - ideal) <= 1.25 * fps)
+      .sort((a, b) => Math.abs(a - ideal) - Math.abs(b - ideal))[0];
+    cuts.push(nearest ?? Math.max(low, Math.min(high, ideal)));
+  }
+  return [...cuts, end];
+}
+
 // A straight pale footer with sparse dark strokes is a frequent synthetic book-page artifact.
 async function hasPaperFooter(sharp: (typeof import("sharp"))["default"], picture: Buffer) {
   const columns = 80, rows = 144;
@@ -37,16 +54,17 @@ type BookPictures = {
   scenes: BookScene[];
   bookStoryId?: string;
   cues: SceneCue[];
+  phraseCues?: SceneCue[];
   duration: number;
   width: number;
   height: number;
   fps: number;
   onStage(stage: string): Promise<unknown>;
-  encodeShot(image: string, video: string, frames: number, motion: Motion): Promise<void>;
+  encodeShot(image: string, video: string, frames: number, motion: Motion, detail: boolean): Promise<void>;
 };
 
 /** Reuse only a previously checked picture for this exact beat and continuity reference. */
-export async function prepareBookPictures({directory, scenes, bookStoryId, cues, duration, width, height, fps, onStage, encodeShot}: BookPictures) {
+export async function prepareBookPictures({directory, scenes, bookStoryId, cues, phraseCues = [], duration, width, height, fps, onStage, encodeShot}: BookPictures) {
   if (!Number.isFinite(duration) || duration <= 0 || duration > 210 || scenes.length < 1 || scenes.length > 8 || cues.length !== scenes.length
     || scenes.some((scene, index) => {
       const cue = cues[index];
@@ -65,6 +83,8 @@ export async function prepareBookPictures({directory, scenes, bookStoryId, cues,
   if (cuts.slice(1).some((cut, index) => cut - cuts[index] < Math.floor(.5 * fps))) {
     throw new BookIllustrationQualityError("Book scenes are too short to follow. Try a longer excerpt with clearly separated actions.");
   }
+  const phraseStarts = phraseCues.map(cue => Math.round(cue.start * fps));
+  const sceneCuts = scenes.map((_, index) => bookShotCuts(cuts[index], cuts[index + 1], phraseStarts, fps));
   const { default: sharp } = await import("sharp");
   sharp.concurrency(1);
   sharp.cache({ memory: 16, files: 0, items: 8 });
@@ -133,14 +153,64 @@ export async function prepareBookPictures({directory, scenes, bookStoryId, cues,
       seen.push(await signature(picture));
       reference = await sharp(picture).resize(448,448,{fit:"inside"}).jpeg({quality:77}).toBuffer();
     }
-    await onStage("Adding camera motion to the checked book illustrations");
+    const extraAngles = new Map<number, string>();
+    // Spend at most two spare image requests after all essential shots are ready.
+    // A missing optional close-up can safely use a tighter angle on checked art.
+    const longest = scenes.map((scene, index) => ({ scene, index, length: cuts[index + 1] - cuts[index] }))
+      .filter(({ length, index }) => length >= 10 * fps && sceneCuts[index].length > 2)
+      .sort((a, b) => b.length - a.length).slice(0, 2);
+    if (!story && phraseCues.length) for (const { scene, index } of longest) {
+      const [, start, end] = sceneCuts[index];
+      const action = normalize(phraseCues.filter(cue => cue.start >= (start - .5) / fps && cue.start < end / fps)
+        .map(cue => cue.text).join(" "));
+      if (!action) continue;
+      const angle = "book-shot-" + (index + 1) + "-angle";
+      const angleFile = path.join(directory, angle + ".jpg");
+      const marker = path.join(directory, angle + ".json");
+      await onStage("Preparing a closer view · " + scene.title);
+      try {
+        const original = await fs.readFile(path.join(directory, "book-shot-" + (index + 1) + ".jpg"));
+        const key = hash(JSON.stringify(["book-angle-v1", action, scene.visualPrompt, hash(original), width, height]));
+        const size = await fs.stat(angleFile).then(info => info.size).catch(() => 0);
+        const saved = size > 0 && size < 2_000_000 ? await fs.readFile(angleFile) : null;
+        const savedMarker = await fs.readFile(marker, "utf8").then(line => JSON.parse(line)).catch(() => null);
+        let picture: Buffer;
+        if (saved && savedMarker?.key === key && savedMarker?.sha === hash(saved) && !resemblesEarlierShot(await signature(saved))) picture = saved;
+        else {
+          settings ??= requireBookIllustrationSettings();
+          const reference = await sharp(original).resize(448, 448, { fit: "inside" }).jpeg({ quality: 77 }).toBuffer();
+          const prompt = "A new close-up in the same original 2D illustrated story. Show only the physical detail or action supported by "
+            + JSON.stringify(action) + ". The earlier scene describes the characters and setting: " + JSON.stringify(scene.visualPrompt)
+            + ". Use the reference only for character and art continuity. Change the framing and pose. Full-bleed painting, no captions, text, page frame, watermark, or new characters.";
+          const generated = await generateBookIllustration(settings, { prompt, seed: randomInt(2_147_483_647), reference });
+          picture = await sharp(generated, { limitInputPixels: 4_000_000 }).rotate().resize(width, height, { fit: "cover" }).jpeg({ quality: 90 }).toBuffer();
+          if (resemblesEarlierShot(await signature(picture)) || await hasPaperFooter(sharp, picture)) continue;
+          const sample = await sharp(picture).resize(560, 560, { fit: "inside", withoutEnlargement: true }).jpeg({ quality: 79 }).toBuffer();
+          if (!(await checkBookIllustration(settings, sample, action, scene.visualPrompt!)).matches) continue;
+          await fs.writeFile(angleFile + ".part", picture);
+          await fs.rename(angleFile + ".part", angleFile);
+          await writeAtomicJson(marker, { key, sha: hash(picture) });
+        }
+        seen.push(await signature(picture));
+        extraAngles.set(index, angle + ".jpg");
+      } catch {
+        break; // Existing checked artwork still lets this part finish at the free quota limit.
+      }
+    }
+    await onStage("Cutting illustrated shots to the narration");
     for (const [index, scene] of scenes.entries()) {
       const filename = "book-shot-" + (index + 1);
-      const frames = cuts[index+1] - cuts[index];
-      await encodeShot(filename + ".jpg", filename + ".mp4", frames, scene.motion || "push");
-      timeline.push("file '" + filename + ".mp4'\nduration " + (frames / fps).toFixed(9));
+      for (let slot = 1; slot < sceneCuts[index].length; slot++) {
+        const frames = sceneCuts[index][slot] - sceneCuts[index][slot - 1];
+        const video = filename + (slot > 1 ? "-" + slot : "") + ".mp4";
+        const extra = slot === 2 ? extraAngles.get(index) : undefined;
+        const detail = slot % 2 === 0 && !extra;
+        await encodeShot(extra || filename + ".jpg", video, frames, detail ? "pull" : scene.motion || "push", detail);
+        timeline.push("file '" + video + "'\nduration " + (frames / fps).toFixed(9));
+      }
     }
     await fs.writeFile(path.join(directory,"scenes.txt"),timeline.join("\n")+"\n","utf8");
+    return { shots: timeline.length, illustrations: scenes.length + extraAngles.size };
   } finally {
     sharp.cache(false);
   }
