@@ -19,8 +19,14 @@ export function readNewsIllustration(value: unknown): NewsIllustration | undefin
   return { kind: "editorial-2d-v1", subject: illustration.subject as NewsIllustration["subject"], label: "Illustration" };
 }
 
+function jewelleryBeat(research: NewsResearch, narration: string) {
+  const jewellery = /\b(?:gold\s+(?:jewell?ery|rings?|bracelets?|necklaces?)|jar\s+(?:of|full of|with)\s+gold|jewell?ery)\b/i;
+  return jewellery.test(narration) && jewellery.test(`${research.title} ${research.summary} ${research.text.slice(0, 3000)}`);
+}
+
 /** Original neutral objects, never a synthetic reconstruction of the reported event. */
 export function newsEditorialIllustration(research: NewsResearch, narration: string): NewsIllustration {
+  if (jewelleryBeat(research, narration)) return { kind: "editorial-2d-v1", subject: "documents", label: "Illustration" };
   const subjects: Array<[NewsIllustration["subject"], RegExp]> = [
     ["legal", /\b(?:courts?|jail\w*|prison\w*|legal|judicial|convict\w*|lawsuit\w*|rulings?|verdicts?|appeals?)\b/i],
     ["maritime", /\b(?:sea|ocean|boats?|ships?|ferr(?:y|ies)|maritime|coast\w*|harbou?r\w*|ports?|drown\w*|capsiz\w*)\b/i],
@@ -167,6 +173,7 @@ export function newsFootageMetadataIssue(description: string, query: string, res
 
 /** Literal alternatives only for contexts supported by the headline and summary. */
 export function newsContextSearches(research: NewsResearch, narration: string, matchScene = false) {
+  if (matchScene && jewelleryBeat(research, narration)) return [];
   const contexts = reportStockContexts(research);
   const scene = matchScene ? contexts.map(context => {
     const mentioned = [narration.search(context.report), narration.search(context.query)].filter(index => index >= 0);

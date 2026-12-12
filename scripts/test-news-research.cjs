@@ -98,3 +98,24 @@ test('explicit report refresh bypasses the ten-minute cache and joins an in-flig
     assert.equal(calls,2);assert.notEqual(a[0].id,first[0].id);assert.equal(a[0].id,b[0].id);
   }finally{global.fetch=original;}
 });
+
+test('news pacing retains the development and ending while rejecting padding', () => {
+  const opener = 'A jar of gold turned up in German woods, BBC News reports.';
+  const context = 'A family handed the jewellery to the police. Visuals are illustrative.';
+  const ending = 'After six months without a claim, the children can keep the gold.';
+  assert.equal(news.newsNarrationPacingIssue([opener, context, ending].join(' ')), null);
+  assert.match(news.newsNarrationPacingIssue(['According to BBC News, a jar of gold turned up in German woods.', context, ending].join(' ')), /Start with the concrete/);
+  assert.match(news.newsNarrationPacingIssue([opener, 'Police spent six months searching for an owner.', context, ending].join(' ')), /time window once/);
+  assert.match(news.newsNarrationPacingIssue([opener, context.repeat(12), ending].join(' ')), /Cut repeated facts/);
+});
+
+test('a spoken illustration notice stays beside the report rather than getting a filler shot', async () => {
+  const { createStockStoryboard } = require('../src/lib/stockStoryboard');
+  const { NEWS_MIXED_VISUAL_POLICY } = require('../src/lib/newsVisualPolicy');
+  const script = 'A judge issued the ruling. Visuals are illustrative. An appeal remains pending.';
+  const research = { ...news.parseNewsFeed(item(), now)[0], text: 'A judge issued a ruling. An appeal remains pending.' };
+  const beats = await createStockStoryboard({ topic: 'A court ruling', script, duration: 75, research, newsVisualPolicy: NEWS_MIXED_VISUAL_POLICY });
+  assert.equal(beats.map(beat => beat.narration).join(' '), script);
+  assert.equal(beats.length, 2);
+  assert.match(beats[0].narration, /Visuals are illustrative/);
+});

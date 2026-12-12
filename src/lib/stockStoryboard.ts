@@ -3,7 +3,7 @@ import type { CreativeBrief } from "./creativeBrief";
 import { generateWritingModel, withWritingSession } from "./writingModel";
 import type { NewsResearch } from "./newsResearch";
 import { readNarratedStill, type NarratedStill } from "./openStockCatalog";
-import { NEWS_MIXED_VISUAL_POLICY, newsContextSearches, newsEditorialIllustration, newsIllustrationQuery, newsStockQueryIssue, newsStockVisualInstructions, readNewsIllustration, type NewsIllustration, type NewsVisualPolicy } from "./newsVisualPolicy";
+import { NEWS_MIXED_VISUAL_POLICY, NEWS_VISUAL_DISCLOSURE, newsContextSearches, newsEditorialIllustration, newsIllustrationQuery, newsStockQueryIssue, newsStockVisualInstructions, readNewsIllustration, type NewsIllustration, type NewsVisualPolicy } from "./newsVisualPolicy";
 export type StockBeat = { narration: string; query: string; assetId?: number; illustration?: NewsIllustration; still?: NarratedStill };
 export type StockShot = StockBeat & { start: number; end: number; sourcePage?: string; timing: "subtitle-boundary" | "within-caption-estimate"; playbackRate?: 1; supplementalReason?: string };
 
@@ -106,6 +106,11 @@ export async function createStockStoryboard(input: { topic: string; script: stri
   }
   const supplied = input.visualTerms?.map(term => term.trim()).filter(Boolean);
   const beats = narrationBeats(input.script, supplied?.length || (subject ? input.creativeBrief?.beats?.length : undefined) || Math.ceil(input.duration / 6));
+  if (input.research && !supplied?.length && beats.length > 1) {
+    const disclosure = beats.findIndex(beat => beat.toLowerCase() === NEWS_VISUAL_DISCLOSURE.toLowerCase());
+    if (disclosure > 0) beats.splice(disclosure - 1, 2, beats[disclosure - 1] + " " + beats[disclosure]);
+    else if (disclosure === 0) beats.splice(0, 2, beats[0] + " " + beats[1]);
+  }
   if (!beats.length) throw new Error("The narration has no complete visual sections.");
   if (supplied?.length) return validateNewsQueries(beats.map((narration, index) => ({ narration, query: supplied[Math.floor(index * supplied.length / beats.length)] })));
   if (input.research && input.newsVisualPolicy === NEWS_MIXED_VISUAL_POLICY) {

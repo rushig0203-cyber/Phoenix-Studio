@@ -620,10 +620,10 @@ index 2176fa1..2fc193a 100644
                  return _FakeVideoClip(end_time - start_time)
 diff --git a/app/services/phoenix_storyboard.py b/app/services/phoenix_storyboard.py
 new file mode 100644
-index 0000000..b2d0bd1
+index 0000000..505ed9d
 --- /dev/null
 +++ b/app/services/phoenix_storyboard.py
-@@ -0,0 +1,1123 @@
+@@ -0,0 +1,1182 @@
 +"""Narration-timed approved stock and explicit original editorial illustrations."""
 +
 +import hashlib
@@ -808,7 +808,61 @@ index 0000000..b2d0bd1
 +    rect((-430, -340, -410, -160), accent, radius=8)
 +    for i in range(5):
 +        line((300+i*22, -340, 300+i*22, -250), pale, 3)
-+    if subject in ("legal", "documents"):
++    if subject == "documents" and re.search(r"\b(?:jewell?ery|gold\s+(?:rings?|bracelets?|necklaces?)|jar\s+(?:of|full of|with)\s+gold)\b", narration, re.I):
++        woodland = re.search(r"\b(?:woods|woodland|forest|buried)\b", narration, re.I)
++        handover = re.search(r"\b(?:police|handed|search|owner|claim\w*)\b", narration, re.I) and not re.search(r"\bkeep\b", narration, re.I)
++        has_jar = re.search(r"\bjar\b", narration, re.I)
++        dark, amber, glint = "#091C24", "#DC922F", "#FFDE8E"
++        base = (17, 58, 51) if woodland else (20, 44, 68) if handover else (66, 42, 36)
++        for row in range(height):
++            t = row / max(1, height - 1)
++            light = 18 * (1 - abs(.35 - t))
++            draw.line((0, row, width, row), fill=tuple(round(value * (1 - t*.45) + light) for value in base))
++
++        def gold_ring(x, y, size, background):
++            ellipse((x-size, y-size*.67, x+size, y+size*.67), amber)
++            ellipse((x-size*.71, y-size*.40, x+size*.71, y+size*.40), background)
++            draw.arc(box((x-size*.93, y-size*.62, x+size*.93, y+size*.62)), 193, 320, fill=glint, width=max(2, round(8*scale)))
++
++        if woodland:
++            ellipse((-130, -515, 135, -255), "#52765D")
++            for index, x in enumerate(range(-510, 530, 113)):
++                crown = -410 - (index % 3)*93
++                poly([(x, crown), (x-95, 165), (x+98, 165)], "#234B48")
++                poly([(x, crown+72), (x-73, 126), (x+75, 126)], "#183A37")
++                rect((x-10, 120, x+11, 220), "#122A2E")
++            poly([(-510, 194), (-275, 158), (-75, 232), (195, 155), (520, 228), (520, 1100), (-520, 1100)], "#162A2A")
++            for index in range(10):
++                x, y = (index*125 % 880)-440, 275+(index*47 % 180)
++                line((x, y, x+35, y-8), "#526048", 5)
++        elif handover:
++            ellipse((-365, -340, 365, 350), "#294862")
++            rect((-350, -230, 350, 240), "#112B40", "#85A4B3", radius=44)
++            rect((-316, -194, 316, 204), "#294F63", radius=30)
++            for x, y in ((-168, -45), (68, 60), (164, -52)):
++                gold_ring(x, y, 78, "#294F63")
++            line((150, 80, 254, 191), "#99B5C1", 27)
++            ellipse((3, -63, 158, 92), "#183B4E", "#D7E5E5")
++            gold_ring(80, 12, 46, "#183B4E")
++        else:
++            ellipse((-358, -357, 358, 390), "#743F32")
++            ellipse((-300, -286, 300, 320), "#914C35")
++            for x, y, size in ((-145, -20, 135), (144, 34, 143), (0, 170, 110)):
++                gold_ring(x, y, size, "#914C35")
++            for x, y in ((-210, -200), (150, -195), (256, 136)):
++                poly([(x, y-18), (x+4, y-4), (x+18, y), (x+4, y+4), (x, y+18), (x-4, y+4), (x-18, y), (x-4, y-4)], glint)
++        if has_jar and not handover:
++            ellipse((-222, 284, 225, 350), dark)
++            rect((-190, -184, 190, 317), "#2B5B57", "#BBCDC2", radius=59)
++            rect((-145, -260, 145, -155), "#588378", "#CCD8CA", radius=21)
++            rect((-163, -277, 163, -219), "#9FB59B", radius=18)
++            for index in range(9):
++                line((-133+index*33, -263, -133+index*33, -235), "#577C72", 5)
++            for x, y, size in ((-79, 80, 64), (69, 55, 72), (-44, 221, 86), (91, 206, 57)):
++                gold_ring(x, y, size, "#2B5B57")
++            line((-151, -119, -151, 194), "#A5CAC1", 10)
++            line((150, 120, 149, 237), "#518B7D", 10)
++    elif subject in ("legal", "documents"):
 +        rect((-285, -230, 120, 260), "#9DAFB3", radius=14)
 +        rect((-300, -255, 105, 235), "#FAFAF3", ink, 14)
 +        poly([(-300, -255), (40, -255), (105, -190), (105, 235), (-300, 235)], "#FAFAF3")
@@ -1248,6 +1302,11 @@ index 0000000..b2d0bd1
 +    result = []
 +    for start, end, text in native:
 +        overlaps = [(max(start, a), min(end, b)) for a, b in speech_spans if min(end, b) - max(start, a) > .001]
++        if len(overlaps) > 1:
++            # Windows words end at the next reported onset. The waveform can
++            # begin a few milliseconds earlier due to the two clocks rounding.
++            # Ignore only that edge overlap; significant cross-pause speech is invalid.
++            overlaps = [(left, right) for left, right in overlaps if right - left > .005]
 +        if len(overlaps) != 1:
 +            raise ValueError("A voice phrase crosses a measured pause or contains no audible speech. Use a word-timed Windows or Edge voice; no timestamps were guessed.")
 +        left, right = overlaps[0]

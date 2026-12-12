@@ -60,6 +60,23 @@ class TestEditorialIllustrations(unittest.TestCase):
                         changed = ImageChops.difference(first.crop((60, 160, 300, 460)), second.crop((60, 160, 300, 460)))
                         self.assertGreater(sum(pixel != (0, 0, 0) for pixel in changed.getdata()), 5000)
 
+    def test_jewellery_context_changes_from_discovery_to_handover_and_payoff(self):
+        from PIL import Image
+        scenes = ["A jar of gold turned up in the woods.", "The family handed the jewellery to police.",
+                  "The children can keep the gold jewellery."]
+        colors, digests = set(), set()
+        with tempfile.TemporaryDirectory(prefix="phoenix-illustrated-news-") as temporary:
+            for index, text in enumerate(scenes):
+                picture = Path(temporary) / f"{index}.png"
+                self.renderer["render_editorial_illustration"]({"kind": "editorial-2d-v1", "subject": "documents", "label": "Illustration"}, text, picture, (360, 640))
+                with Image.open(picture) as image:
+                    self.assertGreater(sum(pixel == (220, 146, 47) for pixel in image.getdata()), 150)
+                    colors.add(image.getpixel((30, 340)))
+                digests.add(hashlib.sha256(picture.read_bytes()).hexdigest())
+        self.assertEqual(len(colors), 3)
+        self.assertEqual(len(digests), 3)
+
+
     def test_exact_metadata_rejects_fabricated_images_prompts_and_unlabelled_depictions(self):
         valid = {"kind": "editorial-2d-v1", "subject": "legal", "label": "Illustration"}
         self.assertEqual(self.renderer["editorial_illustration"](valid), valid)

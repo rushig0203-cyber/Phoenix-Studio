@@ -93,6 +93,9 @@ class TestMeasuredNarration(unittest.TestCase):
         with patch.object(subprocess, "run", return_value=SimpleNamespace(returncode=0, stderr="silence_start: 0\nsilence_end: 4\n")):
             with self.assertRaisesRegex(ValueError, "no measured audible speech"):
                 renderer.audio_speech_spans("silent.wav", 4, "fixture")
+        aligned = renderer.measured_narration_cues("Frame, as.",
+            [cue("Frame", .2, .935), cue("as", .935, 1.3)], 1.5, [(.2, .5813), (.9326, 1.24)])
+        self.assertEqual(aligned, [(.2, .581, "Frame,"), (.935, 1.24, "as.")])
         with self.assertRaisesRegex(ValueError, "crosses a measured pause"):
             renderer.measured_narration_cues("Hello goodbye.", [cue("Hello goodbye", .5, 3.6)], 4, [(.5, 1.8), (2.3, 3.6)])
         with self.assertRaisesRegex(ValueError, "exactly match"):
