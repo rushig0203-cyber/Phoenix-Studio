@@ -650,7 +650,7 @@ diff --git a/app/services/phoenix_storyboard.py b/app/services/phoenix_storyboar
 new file mode 100644
 --- /dev/null
 +++ b/app/services/phoenix_storyboard.py
-@@ -0,0 +1,1305 @@
+@@ -0,0 +1,1307 @@
 +"""Narration-timed approved stock and explicit original editorial illustrations."""
 +
 +import hashlib
@@ -1922,7 +1922,9 @@ new file mode 100644
 +                    if painted_frames:
 +                        painting = poses / "painted.png"
 +                        compose_painted_scene(shot["paintingPath"], painting, art_size)
-+                    for frame in range(illustration_frames):
++                    # The encoder cuts to the exact requested frame count. One
++                    # extra drawing covers downstream fps filters that round EOF down.
++                    for frame in range(illustration_frames + 1):
 +                        destination = poses / f"{frame:04}.png"
 +                        if frame < painted_frames:
 +                            try:
