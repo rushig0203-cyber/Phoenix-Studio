@@ -141,6 +141,46 @@ class TestEditorialIllustrations(unittest.TestCase):
             self.assertGreater(blue, green + 24)
             self.assertGreater(sum(ImageStat.Stat(ImageChops.difference(*frames[1:]).crop((30, 160, 320, 430))).mean), 7)
 
+    def test_full_motion_keeps_the_painting_present_and_moves_only_local_details(self):
+        from PIL import Image, ImageChops, ImageDraw, ImageStat
+
+        with tempfile.TemporaryDirectory(prefix="phoenix-full-painted-news-") as directory:
+            root = Path(directory)
+            picture, clip = root / "painted.jpg", root / "scene.mp4"
+            size = (360, 640)
+            with Image.new("RGB", size, "#604079") as canvas:
+                pencil = ImageDraw.Draw(canvas)
+                pencil.rounded_rectangle((115, 213, 257, 440), 19, fill="#C7A84E")
+                for y in range(237, 422, 20):
+                    pencil.line((135, y, 235, y - 10), fill="#573F45", width=4)
+                pencil.ellipse((151, 335, 223, 390), fill="#6E466D", outline="#ECE198", width=9)
+                canvas.save(picture, quality=95)
+            digest = hashlib.sha256(picture.read_bytes()).hexdigest()
+            ffmpeg = subprocess.check_output(["node", "-p", "require('@ffmpeg-installer/ffmpeg').path"],
+                                             cwd=Path(__file__).resolve().parent.parent, text=True, timeout=10).strip()
+            shot = {"illustration": {"kind": "editorial-2d-v1", "subject": "documents", "label": "Illustration"},
+                    "narration": "The glass jar held gold jewellery.", "path": str(picture),
+                    "paintingHash": digest, "editorialMotion": "painted-editorial-motion-v1",
+                    "start": 0, "end": 2.39, "sourceStart": 0, "playbackRate": 1}
+            with patch.dict(self.renderer, {"_shot_cache_directory": lambda: root / "cache"}):
+                self.renderer["render_timeline"]([shot], clip, size, ffmpeg)
+                with self.assertRaisesRegex(ValueError, "artwork changed"):
+                    self.renderer["render_timeline"]([{**shot, "paintingHash": "0" * 64}], clip, size, ffmpeg)
+            frames = []
+            for index, second in enumerate((.12, .94, 2.26)):
+                path = root / f"frame-{index}.png"
+                subprocess.run([ffmpeg, "-v", "error", "-ss", str(second), "-i", str(clip), "-frames:v", "1", str(path)],
+                               check=True, capture_output=True, timeout=15)
+                with Image.open(path) as frame:
+                    frames.append(frame.convert("RGB"))
+            for frame in frames:
+                red, green, blue = frame.getpixel((12, 300))
+                self.assertGreater(blue, green + 35, "The same painted background remains for the entire beat")
+            delta = ImageChops.difference(frames[0], frames[2])
+            self.assertGreater(sum(ImageStat.Stat(delta.crop((135, 248, 238, 420))).mean), 6)
+            self.assertLess(sum(ImageStat.Stat(delta.crop((6, 96, 35, 525))).mean), 2)
+            self.assertLess(sum(ImageStat.Stat(delta.crop((9, 8, 125, 55))).mean), 4)
+
     def test_exact_metadata_rejects_fabricated_images_prompts_and_unlabelled_depictions(self):
         valid = {"kind": "editorial-2d-v1", "subject": "legal", "label": "Illustration"}
         self.assertEqual(self.renderer["editorial_illustration"](valid), valid)

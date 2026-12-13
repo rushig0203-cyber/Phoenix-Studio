@@ -25,12 +25,12 @@ import type { CreativeGuidance } from "./managerTypes";
 import { generateWritingModel, withWritingSession, isWritingWaitError, WritingQuotaWaitError, isWriterQuotaWaiting, writerQuotaBackupReady } from "./writingModel";
 import { editStockNarration, stockVoiceRate, stockPostCopy, type EditorialReview, type EditorialAttempt, type EditorialCheckpoint } from "./stockEditorial";
 import { NEWS_REPORT_WORDS, newsWritingContext, type NewsResearch } from "./newsResearch";
-import { NEWS_STOCK_VISUAL_POLICY, NEWS_MIXED_VISUAL_POLICY, supportsNewsStockVisualPolicy, assertNewsStockRender, type NewsVisualPolicy } from "./newsVisualPolicy";
+import { NEWS_STOCK_VISUAL_POLICY, NEWS_MIXED_VISUAL_POLICY, NEWS_PAINTED_VISUAL_POLICY, supportsNewsStockVisualPolicy, assertNewsStockRender, type NewsVisualPolicy } from "./newsVisualPolicy";
 import { newsPresentation, newsAllowsNarrationBed, stockNarrationPresentation, supportsNewsPresentation, supportsStockNarrationPresentation } from "./newsPresentation";
 import { selectStockRecording, stockRecordingFile, stockRecordingMetadata, type StockRecordingSelection } from "./stockMusicLibrary";
 import { artifactReference, type ReviewArtifacts } from "./reviewArtifacts";
 import { parseSrt, validateTimedCaptions } from "./timedCaptions";
-import { prepareNewsIllustrationArt } from "./newsIllustrationArt";
+import { NewsArtworkIncompleteError, prepareNewsIllustrationArt } from "./newsIllustrationArt";
 import { prepareStockCreation, type StockPreparation } from "./stockPreparation";
 import { planCreativeBrief, creativeBriefInstructions, type CreativeBrief, type CreativeBriefAttempt } from "./creativeBrief";
 import { stockNarrationDirection } from "./creativeDirection";
@@ -70,6 +70,7 @@ export type GenerationInput = {
   narrationPresentation?: "measured-speech-v1";
   narrationBed?: StockRecordingSelection | null;
   newsArtNotice?: string;
+  newsPaintingHashes?: string[];
   topic: string;
   script?: string;
   scriptOrigin?: "owner" | "local-model";
@@ -409,7 +410,8 @@ export async function requireStockStoryboardRenderer(approvedFootage = false, ne
   if (!api?.components?.schemas?.TaskVideoRequest?.properties?.phoenix_artifacts_version) throw new Error("The local renderer needs the editable-artifacts update. Apply the current integrations patch and restart it before creating a video; existing exports are retained.");
   if (!supportsNativeStockPlayback(api?.components?.schemas?.TaskVideoRequest?.properties)) throw new Error("Update and restart the local renderer for original-speed footage. Phoenix will not slow down or freeze clips to fill narration; existing exports are retained.");
   if (news && !supportsNewsStockVisualPolicy(api?.components?.schemas?.TaskVideoRequest?.properties, newsPolicy)) throw new Error("Update and restart the local renderer for news footage and original editorial illustrations. Existing narration, approved shots and exports are retained.");
-  if (newsPolicy === NEWS_MIXED_VISUAL_POLICY && news && !api?.components?.schemas?.PhoenixStoryBeat?.properties?.illustration) throw new Error("Update and restart the local renderer for the exact saved editorial illustration plan before creating this report.");
+  if ((newsPolicy === NEWS_MIXED_VISUAL_POLICY || newsPolicy === NEWS_PAINTED_VISUAL_POLICY) && news && !api?.components?.schemas?.PhoenixStoryBeat?.properties?.illustration) throw new Error("Update and restart the local renderer for the exact saved editorial illustration plan before creating this report.");
+  if (news && newsPolicy === NEWS_PAINTED_VISUAL_POLICY && !api?.components?.schemas?.TaskVideoRequest?.properties?.phoenix_news_art) throw new Error("Restart the updated renderer to create a full painted News report.");
   if (news && !supportsNewsPresentation(api?.components?.schemas?.TaskVideoRequest?.properties)) throw new Error("Update and restart the local renderer for measured news captions before creating this report. Existing videos and narration are retained.");
   if (measuredNarration && !supportsStockNarrationPresentation(api?.components?.schemas?.TaskVideoRequest?.properties)) throw new Error("Restart the updated stock renderer for measured narration, captions and scene cuts.");
   if (localVoice && !supportsLocalStockVoice(api?.components?.schemas?.TaskVideoRequest?.properties)) throw new Error("Update and restart the stock renderer for offline local narration. The selected local voice will not be replaced with an online voice.");
@@ -892,15 +894,16 @@ async function completeStockJob(job: LocalGenerationJob, input: GenerationInput,
   const { format } = validatePublishingOutput(input, media, true);
   const textCheck = checkStockScript(input.topic, input.script || "", input.duration, input.scriptOrigin !== "local-model", input.autoDuration);
   const actualShots = input.storyboard?.length ? readStockShots(shots, media.duration, true) : undefined;
-  if (input.research) assertNewsStockRender(input.newsVisualPolicy, input.storyboard, actualShots || []);
+  if (input.research) assertNewsStockRender(input.newsVisualPolicy, input.storyboard, actualShots || [], input.newsPaintingHashes);
   const measured = input.narrationPresentation === "measured-speech-v1";
   if (measured || input.storyboard?.some(shot => shot.still)) assertMeasuredStockRender(input.storyboard, actualShots);
   const photos = actualShots?.flatMap(shot => shot.still ? [shot.still] : []) || [];
   const illustrationCount = actualShots?.filter(shot => shot.illustration).length || 0;
   const hasStock = Boolean(actualShots?.some(shot => !shot.illustration && !shot.still));
-  const visualRights = photos.length ? `${photos.length} labelled Wikimedia Commons reference photo(s), each with a saved CC0 or public-domain source${hasStock ? "; remaining shots use Pexels free licensed stock" : ""}`
+  const visualRights = input.newsVisualPolicy === NEWS_PAINTED_VISUAL_POLICY ? `${illustrationCount} original animated paintings, labelled Illustration` : photos.length ? `${photos.length} labelled Wikimedia Commons reference photo(s), each with a saved CC0 or public-domain source${hasStock ? "; remaining shots use Pexels free licensed stock" : ""}`
     : illustrationCount ? `${illustrationCount} original local editorial 2D illustration(s), labelled Illustration${hasStock ? "; remaining shots use Pexels free licensed stock" : "; no external visual media"}` : "Pexels free stock footage assembled by the local MoneyPrinterTurbo service";
   const retained = input.rendererProtocol === 1 || artifacts ? await retainStockArtifacts(job.id, destination, media, artifacts, input.script) : undefined;
+  if (input.newsVisualPolicy === NEWS_PAINTED_VISUAL_POLICY && input.narrationBed && !retained?.musicPresent) throw new Error("The report’s licensed music was missing from the final export. Its script and checked artwork are saved for retry.");
   const musicRecording = retained?.musicPresent && input.narrationBed ? stockRecordingMetadata(input.narrationBed).credit : undefined;
   const musicRights = musicRecording ? ` Music: ${musicRecording.title}, CC0 1.0.` : "";
   const reportCopy = input.research ? `Report source: ${input.research.source} (${input.research.publishedAt.slice(0, 10)}) ${input.research.url}\n${input.research.limitation}` : undefined;
@@ -1133,12 +1136,19 @@ async function startStockJob(job: LocalGenerationJob, input: GenerationInput) {
   }
   const bed = measured ? prepared.narrationBed : undefined;
   delete prepared.newsArtNotice;
-  const art = renderer.paintedScenes && prepared.research && prepared.newsVisualPolicy === NEWS_MIXED_VISUAL_POLICY
-    ? await prepareNewsIllustrationArt({ jobId: job.id, research: prepared.research, storyboard,
+  const fullPainting = prepared.newsVisualPolicy === NEWS_PAINTED_VISUAL_POLICY;
+  const art = renderer.paintedScenes && prepared.research && (fullPainting || prepared.newsVisualPolicy === NEWS_MIXED_VISUAL_POLICY)
+    ? await prepareNewsIllustrationArt({ jobId: job.id, research: prepared.research, storyboard, requireComplete: fullPainting, variation: job.manualRetryCount,
       onWarning: warning => { prepared.newsArtNotice = warning; },
-      onProgress: () => updateJob(job.id, { stage: "Painting original illustrations for the report" }).then(() => undefined),
+      onProgress: async stage => { await updateJob(job.id, { stage }); },
     }) : [];
-  await updateJob(job.id, { progress: 12, stage: "Submitting the script to the local stock-video renderer", requestJson: JSON.stringify(prepared) });
+  if (fullPainting) {
+    if (art.length !== storyboard.length || !art.length || art.some((asset, index) => asset.section !== index)) {
+      throw new NewsArtworkIncompleteError("A painted scene is missing. The report and completed artwork are saved for retry.");
+    }
+    prepared.newsPaintingHashes = art.map(asset => asset.digest);
+  }
+  await updateJob(job.id, { progress: 12, stage: fullPainting ? "Rendering the painted scenes with timed narration" : "Submitting the script to the local stock-video renderer", requestJson: JSON.stringify(prepared) });
   let response: Response;
   await retainExternalRender(job.id);
   try {
@@ -1254,6 +1264,9 @@ async function processNextGenerationJobAdmitted() {
         submissionUncertainSince: now,
         nextAttemptAt: new Date(Date.now() + 5_000).toISOString(),
       });
+    }
+    if (error instanceof NewsArtworkIncompleteError) {
+      return updateJob(job.id, { status: "FAILED", stage: "News artwork needs attention", error: error.message, finishedAt: new Date().toISOString() });
     }
     if (error instanceof BookIllustrationQualityError) {
       return updateJob(job.id, { status: "FAILED", stage: "Book scene needs attention", error: error.message, finishedAt: new Date().toISOString() });

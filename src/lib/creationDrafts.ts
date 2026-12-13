@@ -21,7 +21,7 @@ import { HostedSingingWaitError, prepareHostedSong } from "./hostedSinging";
 import { prepareStockCreation } from "./stockPreparation";
 import type { CreationDraft, DraftScene } from "./creationDraftTypes";
 import { readNarratedStill } from "./openStockCatalog";
-import { NEWS_MIXED_VISUAL_POLICY, newsIllustrationQuery, readNewsIllustration } from "./newsVisualPolicy";
+import { NEWS_MIXED_VISUAL_POLICY, NEWS_PAINTED_VISUAL_POLICY, assertPaintedNewsPlan, newsIllustrationQuery, readNewsIllustration } from "./newsVisualPolicy";
 import { isWritingWaitError, withWritingSession, writingModelIdentity, WritingQuotaWaitError, isWriterQuotaWaiting as quotaWaiting, writerQuotaBackupReady as quotaBackupReady } from "./writingModel";
 
 const storeFile = () => path.join(reviewRoot(), "creation-drafts.json");
@@ -119,7 +119,8 @@ export function validateDraftScenes(draft: CreationDraft, scenes: DraftScene[], 
     const error = stockNarrationError(script, draft.input.duration, draft.input.scriptOrigin !== "local-model", draft.input.autoDuration);
     if (error) throw new Error(error);
     if (scenes.some(s => s.query.trim().length < 2 || s.query.length > 80)) throw new Error("Each stock section needs a short visual search.");
-    if (scenes.some(s => s.illustration && (!draft.input.research || draft.input.newsVisualPolicy !== NEWS_MIXED_VISUAL_POLICY || s.footage || !readNewsIllustration(s.illustration) || s.query !== newsIllustrationQuery(s.illustration)))) throw new Error("The editorial illustration plan is invalid. Keep the saved original plan or create a new visual plan.");
+    if (draft.input.newsVisualPolicy === NEWS_PAINTED_VISUAL_POLICY) assertPaintedNewsPlan(scenes);
+    else if (scenes.some(s => s.illustration && (!draft.input.research || draft.input.newsVisualPolicy !== NEWS_MIXED_VISUAL_POLICY || s.footage || !readNewsIllustration(s.illustration) || s.query !== newsIllustrationQuery(s.illustration)))) throw new Error("The editorial illustration plan is invalid. Keep the saved original plan or create a new visual plan.");
     if (scenes.some(s => s.still && (draft.input.research || s.footage || s.illustration || !readNarratedStill(s.still)))) throw new Error("The saved reference photo plan could not be verified.");
     if (approval) {
       if (scenes.some(s => !s.footage && !s.illustration && !s.still)) throw new Error("Choose and preview footage for every section before approving.");
@@ -174,7 +175,7 @@ export async function chooseDraftFootage(id: string, version: number, index: num
   const choice = await selectedFootage(assetId);
   return mutate(drafts => {
     const draft = requireEditable(drafts.find(d => d.id === id), version);
-    if (!isStockDraft(draft) || !draft.scenes[index]) throw new Error("This section does not accept stock footage.");
+    if (!isStockDraft(draft) || !draft.scenes[index] || draft.input.newsVisualPolicy === NEWS_PAINTED_VISUAL_POLICY) throw new Error("This section does not accept stock footage.");
     draft.scenes[index].footage = choice;
     delete draft.scenes[index].illustration;
     delete draft.scenes[index].still;

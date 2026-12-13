@@ -22,7 +22,7 @@ import { researchNews } from "@/lib/newsResearch";
 import { buildKidsStorySeries, inventKidsIdea, kidsRendererAvailable } from "@/lib/kidsRenderer";
 import { HINDI_KRISHNA_STORY_TITLE, KRISHNA_STORY_TITLE, krishnaStoryPreset } from "@/lib/krishnaStory";
 import { resolveCreationRecommendation } from "@/lib/creationRecommendations";
-import { NEWS_MIXED_VISUAL_POLICY } from "@/lib/newsVisualPolicy";
+import { NEWS_PAINTED_VISUAL_POLICY } from "@/lib/newsVisualPolicy";
 import {
   durationFitsPublishingFormat,
   inferPublishingFormat,
@@ -175,7 +175,7 @@ export async function POST(request: Request) {
     if (!children && !(await generatorReachable())) {
       return NextResponse.json({ error: "The optional free stock-video service is offline." }, { status: 503 });
     }
-    if (!children) await requireStockStoryboardRenderer(Boolean(data.newsId), Boolean(data.newsId), data.voice === "local-windows-voice", data.newsId ? NEWS_MIXED_VISUAL_POLICY : undefined, true);
+    if (!children) await requireStockStoryboardRenderer(Boolean(data.newsId), Boolean(data.newsId), data.voice === "local-windows-voice", data.newsId ? NEWS_PAINTED_VISUAL_POLICY : undefined, true);
 
     const baseTopic = studioStory ? (studioStory.language === "Hindi" ? HINDI_KRISHNA_STORY_TITLE : KRISHNA_STORY_TITLE) : children && data.autoIdea
       ? await inventKidsIdea(data.creationType as "children-story" | "children-song")
@@ -188,6 +188,7 @@ export async function POST(request: Request) {
     const research = data.newsId ? await researchNews(data.newsId) : undefined;
     const common = {
       research,
+      newsVisualPolicy: research ? NEWS_PAINTED_VISUAL_POLICY : undefined,
       bookExcerpt: data.bookExcerpt,
       recommendation: recommendation ? { id: recommendation.id, premise: recommendation.premise, visualSubject: recommendation.visualSubject } : undefined,
       narrationPresentation: children ? undefined : "measured-speech-v1",

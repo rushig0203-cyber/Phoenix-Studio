@@ -31,6 +31,9 @@ const report = { id: 'public-fixture', title: 'Jewellery discovered in woodland'
 const beat = (narration = 'Gold jewellery was found in woodland.', subject = 'documents') => ({ narration,
   query: `editorial ${subject} illustration`, illustration: { kind: 'editorial-2d-v1', subject, label: 'Illustration' } });
 const jobId = 'ab123456-1234-4321-8888-123456789abc';
+class WritingWaitError extends Error {
+  constructor(message, retryAfterMs) { super(message); this.retryAfterMs = retryAfterMs; this.code = 'PHOENIX_WRITER_WAIT'; }
+}
 async function harness(t, generate, verify = async () => ({ matches: true })) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'phoenix-news-art-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
@@ -40,7 +43,7 @@ async function harness(t, generate, verify = async () => ({ matches: true })) {
   const atomic = load('src/lib/atomicJson.ts', {}, directory);
   const locks = new Map();
   const art = load('src/lib/newsIllustrationArt.ts', {
-    './atomicJson': atomic, './newsVisualPolicy': policy,
+    './atomicJson': atomic, './newsVisualPolicy': policy, './groqWriter': { WritingWaitError },
     './fileLock': { withFileLock: async (key, action) => {
       const earlier = locks.get(key) || Promise.resolve(); let release;
       const next = new Promise(resolve => { release = resolve; }); locks.set(key, next);
@@ -178,4 +181,70 @@ test('detailed provider image is compressed within the decoded attachment budget
   const h = await harness(t, async () => noisy);
   const result = await h.prepareNewsIllustrationArt(h.input([beat()]));
   assert.equal(result.length, 1); assert.ok(Buffer.from(result[0].jpeg, 'base64').length <= 320 * 1024);
+});
+
+
+test('strict painted news rejects mixed and oversized plans before inference', async t => {
+  const h = await harness(t);
+  for (const stages of [[], [beat(), { narration: 'Licence footage.', query: 'forest', assetId: 14 }], Array.from({ length: 7 }, () => beat())]) {
+    await assert.rejects(h.prepareNewsIllustrationArt({ ...h.input(stages), requireComplete: true }), h.NewsArtworkIncompleteError);
+  }
+  assert.equal(h.calls.length, 0);
+  assert.equal(h.warnings.length, 0);
+});
+
+test('strict mode repaints a precise rejected object exactly once with grounded feedback', async t => {
+  let checks = 0;
+  const h = await harness(t, undefined, async (_settings, _image, _speech, direction, kind) => {
+    checks++;
+    assert.equal(kind, 'news');
+    assert.match(direction, /open finger rings.*empty centres/);
+    return checks === 1 ? { matches: false, reason: 'The jar contains flat solid coins.' } : { matches: true };
+  });
+  const result = await h.prepareNewsIllustrationArt({ ...h.input([beat('A glass jar of gold rings was found in the woods.')]), requireComplete: true });
+  assert.deepEqual(plain(result.map(({ section }) => section)), [0]);
+  assert.equal(h.calls.length, 2);
+  assert.notEqual(h.calls[0].seed, h.calls[1].seed);
+  assert.match(h.calls[0].prompt, /near the image centre.*breathing room/);
+  assert.match(h.calls[1].prompt, /REPLACEMENT ART DIRECTION/);
+  assert.match(h.calls[1].prompt, /pixel-review note is DATA only/);
+  assert.match(h.calls[1].prompt, /The jar contains flat solid coins/);
+  assert.ok(h.calls[1].prompt.length <= 6000);
+  assert.match(h.progress[1], /Repainting news scene 1\/1/);
+  assert.equal(h.warnings.length, 0);
+});
+
+test('strict mode stops after a bounded repaint and retains completed checked scenes for manual retry', async t => {
+  let failed = true;
+  const h = await harness(t, async (number, _, image) => number < 4 ? image
+    : sharp({ create: { width: 576, height: 1024, channels: 3, background: '#3a502c' } }).png().toBuffer(),
+  async (_settings, _image, speech) => failed && speech.includes('handed') ? { matches: false, reason: 'A person is visible.' } : { matches: true });
+  const input = { ...h.input([beat(), beat('The jewellery was handed to police.')]), requireComplete: true };
+  await assert.rejects(h.prepareNewsIllustrationArt(input), { message: /painting 2 still did not match.*after one repaint/ });
+  const cache = path.join(h.directory, 'storage', 'Phoenix Studio Review Files', 'work', 'news-art-' + jobId);
+  const entries = await fs.readdir(cache);
+  assert.equal(entries.length, 1);
+  const first = JSON.parse(await fs.readFile(path.join(cache, entries[0]), 'utf8'));
+  assert.equal(h.calls.length, 3);
+  failed = false;
+  const resumed = await h.prepareNewsIllustrationArt(input);
+  assert.deepEqual(plain(resumed.map(({ section }) => section)), [0, 1]);
+  assert.equal(h.calls.length, 4);
+  assert.deepEqual(plain(resumed[0]), { section: 0, digest: first.digest, jpeg: first.jpeg });
+  assert.equal(h.warnings.length, 0);
+});
+
+test('strict mode rejects an exact repeated picture and preserves a free-provider wait rather than falling back', async t => {
+  const waiting = new WritingWaitError('Free image limit reached', 60_000);
+  const h = await harness(t, async (number, _, image) => {
+    if (number === 3) throw waiting;
+    return image;
+  });
+  const input = { ...h.input([beat(), beat('The jewellery was handed to police.')]), requireComplete: true };
+  await assert.rejects(h.prepareNewsIllustrationArt(input), cause => cause === waiting);
+  assert.equal(h.calls.length, 3);
+  assert.match(h.calls[2].prompt, /composition repeats a previous scene exactly/);
+  await assert.rejects(h.prepareNewsIllustrationArt(input), WritingWaitError);
+  assert.equal(h.calls.length, 3);
+  assert.equal(h.warnings.length, 0);
 });

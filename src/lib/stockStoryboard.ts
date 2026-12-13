@@ -3,9 +3,9 @@ import type { CreativeBrief } from "./creativeBrief";
 import { generateWritingModel, withWritingSession } from "./writingModel";
 import type { NewsResearch } from "./newsResearch";
 import { readNarratedStill, type NarratedStill } from "./openStockCatalog";
-import { NEWS_MIXED_VISUAL_POLICY, NEWS_VISUAL_DISCLOSURE, newsContextSearches, newsEditorialIllustration, newsIllustrationQuery, newsStockQueryIssue, newsStockVisualInstructions, readNewsIllustration, type NewsIllustration, type NewsVisualPolicy } from "./newsVisualPolicy";
+import { NEWS_MIXED_VISUAL_POLICY, NEWS_PAINTED_VISUAL_POLICY, MAX_PAINTED_NEWS_SCENES, NEWS_VISUAL_DISCLOSURE, assertPaintedNewsPlan, isNewsPaintingHash, newsContextSearches, newsEditorialIllustration, newsIllustrationQuery, newsStockQueryIssue, newsStockVisualInstructions, readNewsIllustration, type NewsIllustration, type NewsVisualPolicy } from "./newsVisualPolicy";
 export type StockBeat = { narration: string; query: string; assetId?: number; illustration?: NewsIllustration; still?: NarratedStill };
-export type StockShot = StockBeat & { start: number; end: number; sourcePage?: string; timing: "subtitle-boundary" | "within-caption-estimate"; playbackRate?: 1; supplementalReason?: string };
+export type StockShot = StockBeat & { start: number; end: number; sourcePage?: string; timing: "subtitle-boundary" | "within-caption-estimate"; playbackRate?: 1; supplementalReason?: string; editorialMotion?: typeof NEWS_PAINTED_VISUAL_POLICY; paintingHash?: string };
 
 /** Catch explicit subject/action swaps; this is not a semantic vision score. */
 export function stockQueryMismatch(narration: string, query: string, visualSubject?: string) {
@@ -43,8 +43,11 @@ export function readStockShots(value: unknown, duration: number, requireNativeSp
     if (item.illustration !== undefined && (!illustration || item.assetId || item.sourcePage)) throw new Error("The renderer returned an invalid editorial illustration record.");
     const still = readNarratedStill(item.still);
     if (item.still !== undefined && (!still || item.visualLabel !== "Reference photo" || item.assetId !== undefined || item.sourcePage !== undefined || item.illustration !== undefined)) throw new Error("The renderer returned an invalid reference photo record.");
+    const motion = item.editorialMotion === NEWS_PAINTED_VISUAL_POLICY && isNewsPaintingHash(item.paintingHash)
+      ? { editorialMotion: NEWS_PAINTED_VISUAL_POLICY, paintingHash: item.paintingHash } as const : undefined;
+    if ((item.editorialMotion !== undefined || item.paintingHash !== undefined) && (!motion || !illustration)) throw new Error("The renderer returned invalid painted motion metadata.");
     const assetId = Number.isSafeInteger(item.assetId) && item.assetId > 0 ? item.assetId as number : undefined;
-    return { narration: item.narration.slice(0, 4000), query: item.query.slice(0, 80), start: item.start, end: item.end, timing: item.timing, sourcePage, ...(assetId ? { assetId } : {}), ...(illustration ? { illustration } : {}), ...(still ? { still } : {}), ...(item.playbackRate === 1 ? { playbackRate: 1 as const } : {}), ...(typeof item.supplementalReason === "string" ? { supplementalReason: item.supplementalReason.slice(0, 600) } : {}) };
+    return { narration: item.narration.slice(0, 4000), query: item.query.slice(0, 80), start: item.start, end: item.end, timing: item.timing, sourcePage, ...(assetId ? { assetId } : {}), ...(illustration ? { illustration } : {}), ...motion, ...(still ? { still } : {}), ...(item.playbackRate === 1 ? { playbackRate: 1 as const } : {}), ...(typeof item.supplementalReason === "string" ? { supplementalReason: item.supplementalReason.slice(0, 600) } : {}) };
   });
   if (Math.abs(end - duration) > 0.15) throw new Error("The footage plan does not cover the finished video's duration.");
   return shots;
@@ -68,6 +71,10 @@ export function assertMeasuredStockRender(approved: StockBeat[] | undefined, sho
 /** Keep complete sentences together. Only the renderer's spoken subtitle timings determine cuts. */
 export function narrationBeats(script: string, count: number): string[] {
   const sentences = script.match(/[^.!?]+(?:[.!?]+["'”’)]*|$)/g)?.map(s => s.trim()).filter(Boolean) || [];
+  return groupNarrationSentences(sentences, count);
+}
+
+function groupNarrationSentences(sentences: string[], count: number) {
   const target = Math.max(1, Math.min(18, count, sentences.length));
   const groups: string[] = [];
   let cursor = 0;
@@ -90,6 +97,25 @@ export function narrationBeats(script: string, count: number): string[] {
 }
 
 export async function createStockStoryboard(input: { topic: string; script: string; duration: number; creationType?: string; visualTerms?: string[]; visualTermsOrigin?: string; storyboard?: StockBeat[]; creativeBrief?: CreativeBrief; research?: NewsResearch; newsVisualPolicy?: NewsVisualPolicy; recommendation?: { visualSubject?: string } }): Promise<StockBeat[]> {
+  if (input.newsVisualPolicy === NEWS_PAINTED_VISUAL_POLICY) {
+    const research = input.research;
+    if (!research) throw new Error("A sourced report is required for painted News.");
+    if (input.storyboard?.length && input.storyboard.map(beat => beat.narration).join(" ") === input.script) {
+      assertPaintedNewsPlan(input.storyboard);
+      return input.storyboard;
+    }
+    const sentences = Array.from(new Intl.Segmenter("en", { granularity: "sentence" }).segment(input.script.trim()), item => item.segment.trim());
+    const disclosure = sentences.findIndex(sentence => sentence.toLowerCase() === NEWS_VISUAL_DISCLOSURE.toLowerCase());
+    if (disclosure > 0) sentences.splice(disclosure - 1, 2, sentences[disclosure - 1] + " " + sentences[disclosure]);
+    else if (disclosure === 0 && sentences.length > 1) sentences.splice(0, 2, sentences[0] + " " + sentences[1]);
+    const plan = groupNarrationSentences(sentences, Math.min(MAX_PAINTED_NEWS_SCENES, Math.ceil(input.duration / 6))).map(narration => {
+      const illustration = newsEditorialIllustration(research, narration);
+      return { narration, query: newsIllustrationQuery(illustration), illustration };
+    });
+    if (plan.map(beat => beat.narration).join(" ") !== input.script.replace(/\s+/g, " ").trim()) throw new Error("The News scene breaks could not retain the complete narration.");
+    assertPaintedNewsPlan(plan);
+    return plan;
+  }
   const subject = stockNatureSubject(input);
   const validateNewsQueries = (plan: StockBeat[]) => {
     if (!input.research) return plan;

@@ -106,7 +106,7 @@ diff --git a/app/models/schema.py b/app/models/schema.py
 +    phoenix_playback_policy: Literal["native-speed-v1"] = "native-speed-v1"
 +    phoenix_artifacts_version: Optional[Literal[1]] = None
 +    phoenix_local_voice_protocol: Optional[Literal["windows-speech-events-v1"]] = None
-+    phoenix_news_visual_policy: Optional[Literal["context-only-no-supplement-v1", "context-stock-or-editorial-2d-v2"]] = None
++    phoenix_news_visual_policy: Optional[Literal["context-only-no-supplement-v1", "context-stock-or-editorial-2d-v2", "painted-editorial-motion-v1"]] = None
 +    phoenix_news_caption_style: Optional[Literal["measured-phrases-v1"]] = None
 +    phoenix_narration_protocol: Optional[Literal["measured-speech-v1"]] = None
 +    phoenix_music_bed: Optional[PhoenixMusicBed] = None
@@ -114,7 +114,7 @@ diff --git a/app/models/schema.py b/app/models/schema.py
      video_count: int = Field(default=1, ge=1)
  
      video_source: Optional[str] = "pexels"
-@@ -131,10 +187,34 @@
+@@ -131,10 +187,38 @@
      font_size: int = 60
      stroke_color: Optional[str] = "#000000"
      stroke_width: float = 1.5
@@ -129,19 +129,23 @@ diff --git a/app/models/schema.py b/app/models/schema.py
 +
 +    @pydantic.model_validator(mode="after")
 +    def editorial_policy(self):
++        if self.phoenix_news_visual_policy == "painted-editorial-motion-v1" and (
++                self.phoenix_narration_protocol != "measured-speech-v1" or not self.phoenix_storyboard
++                or not self.phoenix_news_art or len(self.phoenix_news_art) != len(self.phoenix_storyboard)):
++            raise ValueError("Painted News needs a verified painting and measured speech for every scene.")
 +        if self.phoenix_news_art:
 +            sections = {art.section for art in self.phoenix_news_art}
-+            if (self.phoenix_news_visual_policy != "context-stock-or-editorial-2d-v2" or not self.phoenix_storyboard
++            if (self.phoenix_news_visual_policy not in ("context-stock-or-editorial-2d-v2", "painted-editorial-motion-v1") or not self.phoenix_storyboard
 +                    or len(sections) != len(self.phoenix_news_art)
 +                    or any(section >= len(self.phoenix_storyboard) or not self.phoenix_storyboard[section].illustration for section in sections)):
 +                raise ValueError("Painted news artwork must belong to a saved editorial illustration section.")
 +        if self.phoenix_music_bed is not None and (self.phoenix_narration_protocol != "measured-speech-v1"
-+                or self.phoenix_news_visual_policy not in (None, "context-stock-or-editorial-2d-v2")):
++                or self.phoenix_news_visual_policy not in (None, "context-stock-or-editorial-2d-v2", "painted-editorial-motion-v1")):
 +            raise ValueError("A quiet licensed bed requires measured narration and an eligible visual policy.")
 +        if self.phoenix_narration_protocol == "measured-speech-v1" and not self.phoenix_storyboard:
 +            raise ValueError("Measured narration requires its locked approved storyboard.")
 +        if any(beat.illustration is not None for beat in self.phoenix_storyboard or []):
-+            if self.phoenix_news_visual_policy != "context-stock-or-editorial-2d-v2":
++            if self.phoenix_news_visual_policy not in ("context-stock-or-editorial-2d-v2", "painted-editorial-motion-v1"):
 +                raise ValueError("Original editorial illustrations require the explicit version 2 news policy.")
 +        if any(beat.still is not None for beat in self.phoenix_storyboard or []):
 +            if self.phoenix_news_visual_policy is not None:
@@ -650,7 +654,7 @@ diff --git a/app/services/phoenix_storyboard.py b/app/services/phoenix_storyboar
 new file mode 100644
 --- /dev/null
 +++ b/app/services/phoenix_storyboard.py
-@@ -0,0 +1,1307 @@
+@@ -0,0 +1,1393 @@
 +"""Narration-timed approved stock and explicit original editorial illustrations."""
 +
 +import hashlib
@@ -1135,6 +1139,8 @@ new file mode 100644
 +                      "encoder": self.encoder}
 +            if shot.get("illustration"):
 +                recipe.update(version=7, illustration=shot["illustration"], narration=shot["narration"], painting=shot.get("paintingHash"))
++                if shot.get("editorialMotion"):
++                    recipe.update(version=8, motion=shot["editorialMotion"])
 +            if shot.get("still"):
 +                recipe.update(version=5, still=shot["still"])
 +            return hashlib.sha256(json.dumps(recipe, sort_keys=True).encode()).hexdigest()
@@ -1464,7 +1470,7 @@ new file mode 100644
 +def configure_narration_presentation(params, directory, duration, ffmpeg):
 +    bed = getattr(params, "phoenix_music_bed", None)
 +    news_policy = getattr(params, "phoenix_news_visual_policy", None)
-+    if bed is not None and news_policy not in (None, "context-stock-or-editorial-2d-v2"):
++    if bed is not None and news_policy not in (None, "context-stock-or-editorial-2d-v2", "painted-editorial-motion-v1"):
 +        raise ValueError("This saved news policy requires clean narration.")
 +    params.subtitle_enabled, params.subtitle_position, params.custom_position = True, "custom", 78
 +    params.font_size = 34 if str(params.video_aspect) in ("9:16", "VideoAspect.portrait") else 28
@@ -1695,21 +1701,75 @@ new file mode 100644
 +    return str(image)
 +
 +
-+def compose_painted_scene(path, destination, resolution):
-+    from PIL import Image, ImageDraw, ImageFont, ImageOps
++def prepare_painted_canvas(path, resolution):
++    from PIL import Image, ImageOps
 +
-+    width, height = resolution
 +    with Image.open(path) as source:
-+        art = ImageOps.pad(source.convert("RGB"), resolution, color="#18242B")
++        return ImageOps.pad(source.convert("RGB"), resolution, color="#18242B")
++
++
++def label_painted_frame(art):
++    from PIL import ImageDraw, ImageFont
++
 +    draw = ImageDraw.Draw(art)
++    width, height = art.size
 +    margin = max(8, round(width * .045))
-+    font = ImageFont.load_default(size=max(14, round(min(resolution) * .043)))
++    font = ImageFont.load_default(size=max(14, round(min(width, height) * .036)))
 +    bounds = draw.textbbox((0, 0), "Illustration", font=font)
 +    draw.rounded_rectangle((margin - 5, margin - 4, margin + bounds[2] + 7, margin + bounds[3] + 5),
 +                           radius=5, fill="#F8FAF5", outline="#8FA5AD")
 +    draw.text((margin, margin), "Illustration", fill="#18384E", font=font)
-+    art.save(destination, compress_level=1)
-+    art.close()
++
++
++def compose_painted_scene(path, destination, resolution):
++    with prepare_painted_canvas(path, resolution) as art:
++        label_painted_frame(art)
++        art.save(destination, compress_level=1)
++
++
++def painted_motion_frame(art, seconds, subject, narration):
++    """Deform painted details locally. The camera, perimeter and label stay fixed."""
++    from PIL import Image
++
++    width, height = art.size
++    # Local motion only. A fast ease-in establishes the action, then quieter
++    # counter-motion in another region keeps the original painted scene alive.
++    reveal = 1 - math.exp(-seconds * 3.5)
++    sway = math.sin(seconds * 2.3 + .4)
++    ripple = math.sin(seconds * 3.5 + .6)
++    if subject in ("weather", "maritime"):
++        primary = (.54, .44, .35, .29, .048 * sway, .012 * ripple)
++    elif subject == "transport":
++        primary = (.51, .49, .34, .30, .031 * sway, .014 * ripple)
++    elif re.search(r"jewell?ery|gold\s+(?:rings?|bracelets?|necklaces?)|jar", narration, re.I):
++        primary = (.50, .55, .31, .37, .024 * sway, -.026 * reveal + .013 * ripple)
++    else:
++        primary = (.50, .53, .35, .32, .025 * sway, -.020 * reveal + .021 * ripple)
++    regions = (primary, (.30, .26, .245, .22, .027 * ripple, .009 * sway),
++               (.69, .73, .23, .22, -.017 * sway, .012 * ripple))
++
++    def point(x, y):
++        u, v = x / width, y / height
++        dx, dy = 0.0, 0.0
++        for cx, cy, rx, ry, amplitude_x, amplitude_y in regions:
++            q = ((u - cx) / rx) ** 2 + ((v - cy) / ry) ** 2
++            weight = (1.0 - q) ** 2 if q < 1 else 0.0
++            dx += amplitude_x * weight
++            dy += amplitude_y * weight
++        return (x - dx * width, y - dy * height)
++
++    columns, rows = 16, 24
++    xs = [round(i * width / columns) for i in range(columns + 1)]
++    ys = [round(i * height / rows) for i in range(rows + 1)]
++    points = [[point(x, y) for x in xs] for y in ys]
++    mesh = []
++    for row in range(rows):
++        for column in range(columns):
++            box = (xs[column], ys[row], xs[column + 1], ys[row + 1])
++            quad = (*points[row][column], *points[row + 1][column],
++                    *points[row + 1][column + 1], *points[row][column + 1])
++            mesh.append((box, quad))
++    return art.transform(art.size, Image.Transform.MESH, mesh, Image.Resampling.BICUBIC)
 +
 +
 +def prepare_timeline(task_id, params, subtitle_path, audio_duration, progress, measured_cues=None):
@@ -1725,7 +1785,8 @@ new file mode 100644
 +    cues = measured_cues if measured_cues is not None else subtitle_cues(subtitle_path)
 +    beats = align_beats([{key: value for key, value in beat.model_dump().items() if value is not None} for beat in params.phoenix_storyboard], params.video_script, cues, audio_duration, strict=measured_cues is not None)
 +    news_policy = params.phoenix_news_visual_policy
-+    news_context_only = news_policy in ("context-only-no-supplement-v1", "context-stock-or-editorial-2d-v2")
++    strict_painting = news_policy == "painted-editorial-motion-v1"
++    news_context_only = news_policy in ("context-only-no-supplement-v1", "context-stock-or-editorial-2d-v2", "painted-editorial-motion-v1")
 +    locked_assets = news_context_only or measured_policy
 +    section_label = "News" if news_context_only else "Narration"
 +    for index, beat in enumerate(beats):
@@ -1735,11 +1796,11 @@ new file mode 100644
 +            approved_wikimedia_still(beat["still"])
 +        if beat.get("illustration") is not None:
 +            editorial_illustration(beat["illustration"])
-+            if news_policy != "context-stock-or-editorial-2d-v2" or beat.get("assetId"):
++            if news_policy not in ("context-stock-or-editorial-2d-v2", "painted-editorial-motion-v1") or beat.get("assetId"):
 +                raise ValueError("Original editorial illustrations require their exact version 2 news plan without a stock asset.")
 +    if locked_assets:
 +        for index, beat in enumerate(beats):
-+            if not beat.get("assetId") and not beat.get("still") and not (news_policy == "context-stock-or-editorial-2d-v2" and beat.get("illustration")):
++            if not beat.get("assetId") and not beat.get("still") and not (news_policy in ("context-stock-or-editorial-2d-v2", "painted-editorial-motion-v1") and beat.get("illustration")):
 +                raise ValueError(f"{section_label} section {index + 1} requires an approved contextual asset before rendering. No supplemental stock search was allowed.")
 +    search = material.search_videos_pexels if params.video_source == "pexels" else material.search_videos_pixabay
 +    directory = config.app.get("material_directory", "").strip()
@@ -1750,26 +1811,36 @@ new file mode 100644
 +    timeline, sources, used = [], [], set()
 +    reserved = {str(beat["assetId"]) for beat in beats if beat.get("assetId")}
 +    still_bytes = 0
-+    paintings = {art.section: art for art in getattr(params, "phoenix_news_art", None) or ()}
++    attached_art = getattr(params, "phoenix_news_art", None) or ()
++    paintings = {art.section: art for art in attached_art}
++    if strict_painting and (not measured_policy or len(attached_art) != len(beats)
++                            or set(paintings) != set(range(len(beats)))
++                            or any(not beat.get("illustration") for beat in beats)):
++        raise ValueError("Each measured News scene requires its original checked painting.")
 +    for index, beat in enumerate(beats):
-+        action = "Drawing an editorial scene" if beat.get("illustration") else "Preparing reference photo" if beat.get("still") else "Finding footage"
++        action = "Preparing painted motion" if strict_painting else "Drawing an editorial scene" if beat.get("illustration") else "Preparing reference photo" if beat.get("still") else "Finding footage"
 +        stage = f"{action} for narration section {index + 1}/{len(beats)}"
 +        progress(40 + 10 * index / len(beats), stage)
 +        if beat.get("illustration"):
 +            illustration = editorial_illustration(beat["illustration"])
 +            resolution = (1280, 720) if params.video_aspect == "16:9" else (720, 720) if params.video_aspect == "1:1" else (720, 1280)
-+            filename = os.path.join(utils.task_dir(task_id), f"editorial-{index:03}.png")
-+            render_editorial_illustration(illustration, beat["narration"], filename, resolution)
-+            shot = {**beat, "path": filename, "sourceStart": 0.0, "playbackRate": 1}
-+            if index in paintings and beat["end"] - beat["start"] >= 2.7:
++            shot = {**beat, "sourceStart": 0.0, "playbackRate": 1}
++            if strict_painting:
++                art = paintings[index]
++                shot.update(path=verified_painted_scene(art, utils.task_dir(task_id)), paintingHash=art.digest,
++                            editorialMotion="painted-editorial-motion-v1")
++            else:
++                shot["path"] = os.path.join(utils.task_dir(task_id), f"editorial-{index:03}.png")
++                render_editorial_illustration(illustration, beat["narration"], shot["path"], resolution)
++            if not strict_painting and index in paintings and beat["end"] - beat["start"] >= 2.7:
 +                art = paintings[index]
 +                shot["paintingPath"] = verified_painted_scene(art, utils.task_dir(task_id))
 +                shot["paintingHash"] = art.digest
 +            timeline.append(shot)
 +            sources.append({"provider": "phoenix-original", "asset_id": f"editorial-{index:03}",
-+                            "licence": "Original procedural editorial illustration; no external visual media",
-+                            "illustration": illustration, "file_name": os.path.basename(filename),
-+                            **({"paintedArtwork": True} if shot.get("paintingPath") else {})})
++                            "licence": "Original animated editorial painting" if strict_painting else "Original procedural editorial illustration",
++                            "illustration": illustration, "file_name": os.path.basename(shot["path"]),
++                            **({"paintedArtwork": True} if shot.get("paintingHash") else {})})
 +            continue
 +        if beat.get("still"):
 +            still = approved_wikimedia_still(beat["still"])
@@ -1856,7 +1927,8 @@ new file mode 100644
 +                break
 +        if cursor < beat["end"] - 0.001:
 +            raise ValueError(f"Section {index + 1} ({beat['query']}) has only {cursor - beat['start']:.2f}s of usable native-speed stock for {beat['end'] - beat['start']:.2f}s of narration. No relevant additional footage was found; unrelated, slowed, repeated or frozen footage was not substituted.")
-+    public = [{key: value for key, value in shot.items() if key not in ("path", "sourceStart", "paintingPath", "paintingHash")} for shot in timeline]
++    private_fields = ("path", "sourceStart", "paintingPath") if strict_painting else ("path", "sourceStart", "paintingPath", "paintingHash")
++    public = [{key: value for key, value in shot.items() if key not in private_fields} for shot in timeline]
 +    if not task_artifacts.patch_script_data(task_id, phoenix_storyboard=public, material_sources=sources):
 +        raise ValueError("Could not save the storyboard and footage source records. Check available disk space and retry.")
 +    return timeline, public
@@ -1877,8 +1949,12 @@ new file mode 100644
 +            raise ValueError("Storyboard contains a timing gap or overlap.")
 +        if shot.get("illustration"):
 +            editorial_illustration(shot["illustration"])
-+            if Path(shot["path"]).suffix.lower() != ".png" or shot["sourceStart"] != 0:
-+                raise ValueError("Editorial illustrations require their original generated PNG, starting at zero.")
++            animated = shot.get("editorialMotion") == "painted-editorial-motion-v1"
++            expected = ".jpg" if animated else ".png"
++            if Path(shot["path"]).suffix.lower() != expected or shot["sourceStart"] != 0:
++                raise ValueError("Editorial illustrations require their original artwork, starting at zero.")
++            if animated and _file_digest(shot["path"]) != shot.get("paintingHash"):
++                raise ValueError("Painted News artwork changed after the scene was approved.")
 +        if shot.get("still"):
 +            approved_wikimedia_still(shot["still"])
 +            if (Path(shot["path"]).suffix.lower() != ".png" or shot["sourceStart"] != 0
@@ -1908,7 +1984,21 @@ new file mode 100644
 +            reused = cache.restore(cache_key, part)
 +            if not reused:
 +                source = shot["path"]
-+                if shot.get("illustration"):
++                if shot.get("editorialMotion") == "painted-editorial-motion-v1":
++                    poses = Path(temporary) / f"drawings-{index:03}"
++                    poses.mkdir()
++                    motion_fps = _OUTPUT_FPS // 2
++                    # Render one bounded portrait-sized painting at a time. The
++                    # one extra pose covers encoders that round the input EOF down.
++                    art_size = (max(64, min(width, round(width * .67))), max(64, min(height, round(height * .67))))
++                    with prepare_painted_canvas(source, art_size) as canvas:
++                        for frame in range((frames + 1) // 2 + 1):
++                            with painted_motion_frame(canvas, frame / motion_fps, shot["illustration"]["subject"], shot["narration"]) as picture:
++                                label_painted_frame(picture)
++                                picture.save(poses / f"{frame:04}.jpg", quality=90)
++                    source = str(poses / "%04d.jpg")
++                    image_input = ["-framerate", str(motion_fps)]
++                elif shot.get("illustration"):
 +                    # Sample drawings at 15 fps. Reuse the one-thread encoder and
 +                    # keep only this shot’s temporary drawings on disk.
 +                    poses = Path(temporary) / f"drawings-{index:03}"

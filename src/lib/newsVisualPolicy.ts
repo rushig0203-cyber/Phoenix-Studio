@@ -4,11 +4,14 @@ import type { StockBeat, StockShot } from "./stockStoryboard";
 
 export const NEWS_STOCK_VISUAL_POLICY = "context-only-no-supplement-v1";
 export const NEWS_MIXED_VISUAL_POLICY = "context-stock-or-editorial-2d-v2";
+export const NEWS_PAINTED_VISUAL_POLICY = "painted-editorial-motion-v1";
+export const MAX_PAINTED_NEWS_SCENES = 6;
 export const NEWS_VISUAL_DISCLOSURE = "Visuals are illustrative.";
 export function hasNewsVisualDisclosure(script: string) {
   return /\billustrative (?:stock )?(?:footage|visuals|images)\b|\bvisuals\s+are\s+illustrative\b/i.test(script);
 }
-export type NewsVisualPolicy = typeof NEWS_STOCK_VISUAL_POLICY | typeof NEWS_MIXED_VISUAL_POLICY;
+const newsVisualPolicies = [NEWS_STOCK_VISUAL_POLICY, NEWS_MIXED_VISUAL_POLICY, NEWS_PAINTED_VISUAL_POLICY] as const;
+export type NewsVisualPolicy = typeof newsVisualPolicies[number];
 export const NEWS_ILLUSTRATION_SUBJECTS = ["legal", "maritime", "health", "transport", "energy", "technology", "weather", "infrastructure", "documents"] as const;
 export type NewsIllustration = { kind: "editorial-2d-v1"; subject: typeof NEWS_ILLUSTRATION_SUBJECTS[number]; label: "Illustration" };
 
@@ -47,16 +50,43 @@ export function newsIllustrationQuery(illustration: NewsIllustration) {
   return `editorial ${illustration.subject} illustration`;
 }
 
+export function assertPaintedNewsPlan(scenes: readonly (StockBeat & { footage?: unknown })[]) {
+  if (!scenes.length || scenes.length > MAX_PAINTED_NEWS_SCENES || scenes.some(scene => {
+    const illustration = readNewsIllustration(scene.illustration);
+    return !scene.narration.trim() || !illustration || scene.query !== newsIllustrationQuery(illustration)
+      || scene.assetId !== undefined || scene.still !== undefined || scene.footage !== undefined;
+  })) throw new Error("Every painted News section needs its own planned illustration. The saved narration and artwork were retained.");
+}
+
+export function isNewsPaintingHash(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+}
+
 export function supportsNewsStockVisualPolicy(properties: unknown, policy: NewsVisualPolicy = NEWS_STOCK_VISUAL_POLICY): boolean {
   type Field = { const?: unknown; enum?: unknown; type?: unknown; anyOf?: Field[] };
   const field = (properties as { phoenix_news_visual_policy?: Field } | undefined)?.phoenix_news_visual_policy;
   if (!field || typeof field !== "object" || (field.anyOf !== undefined && !Array.isArray(field.anyOf))) return false;
   const variants = field.anyOf ?? [field];
   const values = (variant: Field): unknown[] => variant && typeof variant === "object" ? variant.const !== undefined ? [variant.const] : Array.isArray(variant.enum) ? variant.enum : [] : [];
-  return variants.some(variant => values(variant).includes(policy)) && variants.every(variant => variant?.type === "null" || (values(variant).length > 0 && values(variant).every(value => value === NEWS_STOCK_VISUAL_POLICY || value === NEWS_MIXED_VISUAL_POLICY)));
+  return variants.some(variant => values(variant).includes(policy)) && variants.every(variant => variant?.type === "null" || (values(variant).length > 0 && values(variant).every(value => newsVisualPolicies.includes(value as NewsVisualPolicy))));
 }
 
-export function assertNewsStockRender(policy: unknown, approved: StockBeat[] | undefined, shots: StockShot[]) {
+export function assertNewsStockRender(policy: unknown, approved: StockBeat[] | undefined, shots: StockShot[], expectedPaintingHashes?: readonly string[]) {
+  if (policy === NEWS_PAINTED_VISUAL_POLICY) {
+    const beats = approved || [];
+    assertPaintedNewsPlan(beats);
+    if (!expectedPaintingHashes || expectedPaintingHashes.length !== shots.length || shots.length !== beats.length
+      || new Set(expectedPaintingHashes).size !== shots.length || shots.some((shot, index) => {
+        const beat = beats[index];
+        return shot.editorialMotion !== NEWS_PAINTED_VISUAL_POLICY
+          || !isNewsPaintingHash(expectedPaintingHashes[index]) || shot.paintingHash !== expectedPaintingHashes[index]
+          || shot.timing !== "subtitle-boundary" || shot.playbackRate !== 1
+          || JSON.stringify(readNewsIllustration(beat.illustration)) !== JSON.stringify(readNewsIllustration(shot.illustration))
+          || shot.assetId !== undefined || shot.still !== undefined || shot.sourcePage || shot.supplementalReason
+          || shot.query !== beat.query || shot.narration !== beat.narration;
+      })) throw new Error("The renderer did not confirm the approved moving painting for every News scene. The draft and rendered files were retained for retry.");
+    return;
+  }
   if (![NEWS_STOCK_VISUAL_POLICY, NEWS_MIXED_VISUAL_POLICY].includes(policy as NewsVisualPolicy) || !approved?.length || shots.length !== approved.length || shots.some((shot, index) => {
     const beat = approved[index];
     if (beat.illustration) {

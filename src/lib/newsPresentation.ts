@@ -1,5 +1,5 @@
 import type { NewsResearch } from "./newsResearch";
-import { NEWS_MIXED_VISUAL_POLICY, isSeriousNewsReport, type NewsVisualPolicy } from "./newsVisualPolicy";
+import { NEWS_MIXED_VISUAL_POLICY, NEWS_PAINTED_VISUAL_POLICY, isSeriousNewsReport, type NewsVisualPolicy } from "./newsVisualPolicy";
 
 export const NEWS_CAPTION_STYLE = "measured-phrases-v1";
 export const STOCK_NARRATION_PROTOCOL = "measured-speech-v1";
@@ -32,7 +32,7 @@ export function newsPresentation(aspect: "9:16" | "16:9") {
 const sensitiveNewsAudio = /\b(?:fatal\w*|murd\w*|assault\w*|shoot\w*|gunfire|bomb\w*|terror\w*|suicid\w*|hostage\w*|abuse\w*|famine|crash\w*|funeral\w*|bereavement)\b/i;
 
 export function newsAllowsNarrationBed(policy: NewsVisualPolicy | undefined, research: Pick<NewsResearch, "title" | "summary" | "text">, script = "") {
-  return policy === NEWS_MIXED_VISUAL_POLICY && !isSeriousNewsReport(research, script)
+  return (policy === NEWS_MIXED_VISUAL_POLICY || policy === NEWS_PAINTED_VISUAL_POLICY) && !isSeriousNewsReport(research, script)
     && !sensitiveNewsAudio.test(`${research.title} ${research.summary} ${script}`);
 }
 

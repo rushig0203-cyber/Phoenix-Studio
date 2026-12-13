@@ -4,7 +4,7 @@ import { visualWords } from "./stockBrief";
 import { footageMetadataMismatch, hasFootageEvidence, natureDepictionMismatch, natureNarratedQuery, natureShotActionMismatch, natureVisibleAction } from "./footageSemantics";
 import { readNarratedStill, searchNarratedStills, type NarratedStill } from "./openStockCatalog";
 import type { NewsResearch } from "./newsResearch";
-import { NEWS_MIXED_VISUAL_POLICY, newsContextSearches, newsEditorialIllustration, newsIllustrationQuery, newsFootageMetadataIssue, newsStockQueryIssue, newsVisualTerms, readNewsIllustration, type NewsVisualPolicy } from "./newsVisualPolicy";
+import { NEWS_MIXED_VISUAL_POLICY, NEWS_PAINTED_VISUAL_POLICY, assertPaintedNewsPlan, newsContextSearches, newsEditorialIllustration, newsIllustrationQuery, newsFootageMetadataIssue, newsStockQueryIssue, newsVisualTerms, readNewsIllustration, type NewsVisualPolicy } from "./newsVisualPolicy";
 
 const generic = new Set(["person", "people", "woman", "women", "man", "men", "video", "young", "adult", "close", "shot"]);
 const tokens = (value: string) => visualWords(value).filter(word => !generic.has(word)).map(word => word.replace(/(?:ing|es|s)$/, ""));
@@ -60,6 +60,11 @@ export function rankFootage(choices: FootageChoice[], query: string, minimumSeco
 export async function selectAutomaticFootage(scenes: DraftScene[], duration: number, aspect: "9:16" | "16:9", onScene: (scenes: DraftScene[], stage: string) => Promise<unknown>, research?: NewsResearch,
   repairQueries?: (scenes: DraftScene[], failedIndex: number, catalogTitles: string[]) => Promise<string[]>, newsPolicy?: NewsVisualPolicy, evidence?: ShotEvidence) {
   const selected = scenes.map(scene => ({ ...scene }));
+  if (newsPolicy === NEWS_PAINTED_VISUAL_POLICY) {
+    if (!research) throw new Error("A sourced report is required for painted News.");
+    assertPaintedNewsPlan(selected);
+    return selected;
+  }
   let repairAttempted = false;
   const words = selected.reduce((sum, scene) => sum + scene.narration.split(/\s+/).length, 0);
   const speechBudget = evidence?.allowStill ? Math.max(duration, Math.ceil(words / 2.2)) : duration;

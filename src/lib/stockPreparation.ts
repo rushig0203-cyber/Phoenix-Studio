@@ -5,7 +5,7 @@ import type { DraftScene } from "./creationDraftTypes";
 import { selectedFootage } from "./stockCatalog";
 import { withWritingSession } from "./writingModel";
 import { hasFootageEvidence, natureIllustrativeQuery, stockNatureSubject } from "./footageSemantics";
-import { NEWS_MIXED_VISUAL_POLICY, newsIllustrationQuery, newsStockQueryIssue, readNewsIllustration } from "./newsVisualPolicy";
+import { NEWS_MIXED_VISUAL_POLICY, NEWS_PAINTED_VISUAL_POLICY, assertPaintedNewsPlan, newsIllustrationQuery, newsStockQueryIssue, readNewsIllustration } from "./newsVisualPolicy";
 
 export type StockPreparation = { version: 1; scenes: DraftScene[]; repairUsed?: true };
 type Checkpoint = (input: GenerationInput, scenes: DraftScene[], stage: string) => Promise<unknown>;
@@ -17,6 +17,7 @@ const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
 export async function prepareStockCreation(original: GenerationInput, savedScenes: DraftScene[] = [], checkpoint: Checkpoint = async () => {}, selectFootage = true) {
   let input = { ...original };
   let scenes = savedScenes.map(scene => ({ ...scene }));
+  const paintedNews = original.newsVisualPolicy === NEWS_PAINTED_VISUAL_POLICY;
   const subject = stockNatureSubject(input);
   const exactPicture = input.storyboard?.some(beat => beat.assetId || beat.still);
   const canAdjustGeneratedPlan = (input.scriptOrigin === "local-model" || !input.script?.trim()) && !input.scriptApproved
@@ -49,7 +50,9 @@ export async function prepareStockCreation(original: GenerationInput, savedScene
     if (!scenes.length) scenes = await createStockStoryboard(input as GenerationInput & { script: string });
     if (subject && canAdjustGeneratedPlan) scenes = scenes.map(scene => scene.footage || scene.still || scene.illustration ? scene
       : { ...scene, query: natureIllustrativeQuery(scene.narration, scene.query, subject) });
-    if (input.research) {
+    if (paintedNews) {
+      assertPaintedNewsPlan(scenes);
+    } else if (input.research) {
       const unsafe = scenes.findIndex(scene => scene.still || (scene.illustration
         ? input.newsVisualPolicy !== NEWS_MIXED_VISUAL_POLICY || scene.footage || !readNewsIllustration(scene.illustration) || scene.query !== newsIllustrationQuery(scene.illustration)
         : newsStockQueryIssue(scene.query, input.research)));
@@ -58,18 +61,18 @@ export async function prepareStockCreation(original: GenerationInput, savedScene
       const unsafe = scenes.findIndex(scene => stockQueryMismatch(scene.narration, scene.query, evidence?.subject));
       if (unsafe >= 0) throw new Error(`Saved section ${unsafe + 1} has footage for a different narrated action. Create a fresh visual plan; selected assets and saved narration were not replaced.`);
     }
-    await save(scenes, "Shot plan saved — checking exact footage");
+    await save(scenes, paintedNews ? "Painted scene plan saved" : "Shot plan saved — checking exact footage");
   });
   // Older approved jobs contain exact asset IDs but not the newer scene cache.
   // Resolve those IDs, never treat an approved shot as permission to search again.
-  if (selectFootage) for (let index = 0; index < scenes.length; index++) {
+  if (selectFootage && !paintedNews) for (let index = 0; index < scenes.length; index++) {
     const beat = input.storyboard?.[index];
     if (!beat?.assetId || beat.narration !== scenes[index].narration || beat.query !== scenes[index].query || scenes[index].footage?.id === beat.assetId) continue;
     scenes[index].footage = await selectedFootage(beat.assetId);
     scenes[index].footageReason = "Exact previously selected asset retained; no replacement search.";
     await save(scenes, `Restored selected footage ${index + 1}/${scenes.length}`);
   }
-  if (selectFootage) {
+  if (selectFootage && !paintedNews) {
     const canRepairQueries = input.scriptOrigin === "local-model" && !input.scriptApproved && !repairUsed
       && !input.visualTerms?.length && !exactPicture;
     await selectAutomaticFootage(scenes, input.duration, input.aspect, save, input.research,
@@ -83,6 +86,6 @@ export async function prepareStockCreation(original: GenerationInput, savedScene
   input = { ...input, storyboard: scenes.map(scene => ({ narration: scene.narration, query: scene.query,
     ...(scene.still ? { still: { ...scene.still } } : scene.illustration ? { illustration: { ...scene.illustration } } : { assetId: scene.footage?.id }) })),
     stockPreparation: { version: 1, scenes, ...(repairUsed ? { repairUsed } : {}) } };
-  await checkpoint(input, scenes, selectFootage ? "Exact visuals saved — ready for rendering" : "Visual sequence saved");
+  await checkpoint(input, scenes, paintedNews ? "Painted scene plan ready for artwork" : selectFootage ? "Exact visuals saved — ready for rendering" : "Visual sequence saved");
   return { input, scenes };
 }
