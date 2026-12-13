@@ -267,6 +267,7 @@ test('stock submission retains the local voice and its measured-speech protocol 
   const context={
     existingReadyOutput:async()=>false,generatorReachable:async()=>true,requireStockStoryboardRenderer:async(...args)=>preflights.push(args),
     prepareStockCreation:async()=>({input}),updateJob:async(_id,update)=>updates.push(update),retainExternalRender:async()=>{},
+    NEWS_PAINTED_VISUAL_POLICY:require('../src/lib/newsVisualPolicy.ts').NEWS_PAINTED_VISUAL_POLICY,
     stockSearchTerms:()=>['green park'],stockVoiceRate:()=>1,STOCK_PLAYBACK_POLICY:'native-speed-v1',LOCAL_STOCK_VOICE_PROTOCOL:'windows-speech-events-v1',
     process:{env:{}},providerUrl:()=>new URL('http://127.0.0.1:8080/api/v1/videos'),providerHeaders:()=>({}),AbortSignal,
     fetch:async(_url,options)=>{requests.push(JSON.parse(options.body));return {ok:true,json:async()=>({data:{task_id:'fixture-local-speech'}})};},
