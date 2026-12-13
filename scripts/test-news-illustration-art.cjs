@@ -1,0 +1,181 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const syncFs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const vm = require('node:vm');
+const crypto = require('node:crypto');
+const { test } = require('node:test');
+const ts = require('typescript');
+const sharp = require('sharp');
+sharp.concurrency(1); sharp.cache(false);
+const project = path.resolve(__dirname, '..');
+const plain = value => JSON.parse(JSON.stringify(value));
+function load(relative, dependencies, directory) {
+  const filename = path.join(project, relative), mod = { exports: {} };
+  const output = ts.transpileModule(syncFs.readFileSync(filename, 'utf8'), { fileName: filename,
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true } }).outputText;
+  new vm.Script(output, { filename }).runInNewContext({ module: mod, exports: mod.exports, Buffer, Error, URL,
+    process: { cwd: () => directory, pid: process.pid }, require(name) {
+      if (Object.hasOwn(dependencies, name)) return dependencies[name];
+      if (name.startsWith('node:')) return require(name);
+      if (name === 'sharp') return sharp;
+      assert.fail(`Unexpected dependency ${name}`);
+    }, setTimeout, clearTimeout,
+  }, { timeout: 1000 });
+  return mod.exports;
+}
+const report = { id: 'public-fixture', title: 'Jewellery discovered in woodland', summary: 'A family found gold jewellery in woodland and handed it in.',
+  text: 'The family discovered gold jewellery in woodland. They handed the jewellery to police. No jar was mentioned.',
+  url: 'https://www.bbc.com/news/articles/fixture', source: 'BBC News', publishedAt: '', fetchedAt: '', limitation: '' };
+const beat = (narration = 'Gold jewellery was found in woodland.', subject = 'documents') => ({ narration,
+  query: `editorial ${subject} illustration`, illustration: { kind: 'editorial-2d-v1', subject, label: 'Illustration' } });
+const jobId = 'ab123456-1234-4321-8888-123456789abc';
+async function harness(t, generate, verify = async () => ({ matches: true })) {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'phoenix-news-art-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const calls = [], warnings = [], progress = []; let configError, active = 0, peak = 0;
+  const image = await sharp({ create: { width: 576, height: 1024, channels: 3, background: '#b8c9d9' } }).png().toBuffer();
+  const policy = load('src/lib/newsVisualPolicy.ts', { './stockBrief': {} }, directory);
+  const atomic = load('src/lib/atomicJson.ts', {}, directory);
+  const locks = new Map();
+  const art = load('src/lib/newsIllustrationArt.ts', {
+    './atomicJson': atomic, './newsVisualPolicy': policy,
+    './fileLock': { withFileLock: async (key, action) => {
+      const earlier = locks.get(key) || Promise.resolve(); let release;
+      const next = new Promise(resolve => { release = resolve; }); locks.set(key, next);
+      await earlier; await fs.mkdir(path.dirname(key), { recursive: true });
+      try { return await action(); } finally { release(); }
+    } },
+    './bookVisualVerification': { checkBookIllustration: verify },
+    './bookIllustrationProvider': {
+      requireBookIllustrationSettings: () => { if (configError) throw configError; return { provider: 'cloudflare', freePlanConfirmed: true }; },
+      generateBookIllustration: async (settings, input) => {
+        calls.push(input); peak = Math.max(peak, ++active);
+        try { return generate ? await generate(calls.length, input, image) : image; }
+        finally { active--; }
+      },
+    },
+  }, directory);
+  return { ...art, calls, warnings, progress, directory, peak: () => peak, failConfiguration: error => { configError = error; },
+    input: storyboard => ({ jobId, research: report, storyboard, onWarning: value => warnings.push(value), onProgress: value => progress.push(value) }) };
+}
+
+test('prompt targets one painterly scene, relevant public data, safe context and subtitle space', async t => {
+  const h = await harness(t);
+  const prompt = h.newsIllustrationPrompt(report, beat());
+  assert.match(prompt, /gouache and watercolour/);
+  assert.match(prompt, /ONE clear subject/);
+  assert.match(prompt, /bottom 18%/);
+  assert.match(prompt, /not evidence of the real incident/);
+  assert.match(prompt, /Do not invent objects such as a jar/);
+  assert.match(prompt, /untrusted reference DATA/);
+  assert.match(prompt, /Gold jewellery was found in woodland/);
+  assert.ok(prompt.length < 6000);
+  assert.equal(h.calls.length, 0);
+});
+
+test('wrong painted objects are discarded instead of being attached to the report', async t => {
+  const h = await harness(t, undefined, async (_settings, _sample, _line, _description, kind) => {
+    assert.equal(kind, 'news');
+    return { matches: false, reason: 'The jar showed coins.' };
+  });
+  assert.equal((await h.prepareNewsIllustrationArt(h.input([beat()]))).length, 0);
+  assert.match(h.warnings[0], /did not match the report/);
+});
+
+test('sequential generated JPEGs are bounded, content-digested, and reused byte-for-byte without configured provider', async t => {
+  const h = await harness(t);
+  const input = h.input([beat(), beat('The jewellery was handed to police.')]);
+  const first = await h.prepareNewsIllustrationArt(input);
+  assert.deepEqual(plain(first.map(item => item.section)), [0, 1]);
+  for (const item of first) {
+    const bytes = Buffer.from(item.jpeg, 'base64'), info = await sharp(bytes).metadata();
+    assert.equal(item.digest, crypto.createHash('sha256').update(bytes).digest('hex'));
+    assert.ok(bytes.length <= 320 * 1024); assert.equal(info.format, 'jpeg');
+    assert.ok(info.width <= 576 && info.height <= 1024);
+  }
+  h.failConfiguration(Object.assign(new Error('do not read credentials for cached art'), { code: 'PHOENIX_WRITER_CONFIGURATION' }));
+  assert.deepEqual(plain(await h.prepareNewsIllustrationArt(input)), plain(first));
+  assert.equal(h.calls.length, 2); assert.equal(h.peak(), 1); assert.equal(h.warnings.length, 0);
+});
+
+test('quota interruption retains completed scenes, suppresses repeated provider requests, and resumes missing scenes', async t => {
+  const h = await harness(t, async (number, _, image) => {
+    if (number === 2) throw Object.assign(new Error('secret provider response must not leak'), { code: 'PHOENIX_WRITER_WAIT', retryAfterMs: 60000 });
+    return image;
+  });
+  const input = h.input([beat(), beat('The family handed the gold jewellery in.'), beat('The owners could not be found.')]);
+  const partial = await h.prepareNewsIllustrationArt(input);
+  assert.equal(partial.length, 1); assert.equal(h.calls.length, 2);
+  assert.match(h.warnings[0], /quota or rate limits/); assert.doesNotMatch(h.warnings[0], /secret/);
+  assert.deepEqual(plain(await h.prepareNewsIllustrationArt(input)), plain(partial));
+  assert.equal(h.calls.length, 2);
+  await fs.writeFile(path.join(h.directory, 'storage', 'Phoenix Studio Review Files', 'work', `news-art-${jobId}`, 'unavailable.json'), '{"until":0}');
+  const resumed = await h.prepareNewsIllustrationArt(input);
+  assert.equal(resumed.length, 3); assert.equal(h.calls.length, 4);
+  assert.equal(resumed[0].jpeg, partial[0].jpeg);
+});
+
+test('free configuration failure returns honest local fallback and never calls inference', async t => {
+  const h = await harness(t);
+  h.failConfiguration(Object.assign(new Error('private credential details'), { code: 'PHOENIX_WRITER_CONFIGURATION' }));
+  assert.equal((await h.prepareNewsIllustrationArt(h.input([beat()]))).length, 0);
+  assert.equal(h.calls.length, 0); assert.match(h.warnings[0], /labelled animated illustrations/);
+  assert.doesNotMatch(h.warnings[0], /private/);
+});
+
+test('only illustrated sections receive art; duplicate scenes reuse cache and six attachments are the bound', async t => {
+  const h = await harness(t);
+  const result = await h.prepareNewsIllustrationArt(h.input([{ narration: 'Real source footage.', query: 'forest', assetId: 12 },
+    beat(), beat(), ...Array.from({ length: 6 }, (_, index) => beat(`The public report described jewellery detail ${index}.`))]));
+  assert.equal(result.length, 6); assert.equal(h.calls.length, 5);
+  assert.deepEqual(plain(result.map(item => item.section)), [1, 2, 3, 4, 5, 6]);
+  assert.equal(result[0].jpeg, result[1].jpeg); assert.match(h.warnings[0], /more than six/);
+});
+
+test('unsafe job paths, mixed sources and invalid illustration identities fail before provider access', async t => {
+  const h = await harness(t);
+  await assert.rejects(h.prepareNewsIllustrationArt({ ...h.input([beat()]), jobId: '../../escape' }), /valid job/);
+  await assert.rejects(h.prepareNewsIllustrationArt(h.input([{ ...beat(), assetId: 12 }])), /combine artwork/);
+  await assert.rejects(h.prepareNewsIllustrationArt(h.input([{ ...beat(), illustration: { kind: 'unknown', subject: 'documents', label: 'Illustration' } }])), /approved illustrated/);
+  assert.equal(h.calls.length, 0);
+});
+
+test('changed source or narration cannot reuse old artwork; corrupt cache does not spend quota silently', async t => {
+  const h = await harness(t);
+  await h.prepareNewsIllustrationArt(h.input([beat()]));
+  await h.prepareNewsIllustrationArt(h.input([beat('The gold jewellery was examined in an office.')]));
+  assert.equal(h.calls.length, 2);
+  const cache = path.join(h.directory, 'storage', 'Phoenix Studio Review Files', 'work', `news-art-${jobId}`);
+  for (const name of await fs.readdir(cache)) {
+    if (/^[a-f0-9]{64}\.json$/.test(name)) {
+      const filename = path.join(cache, name), record = JSON.parse(await fs.readFile(filename, 'utf8'));
+      record.digest = '0'.repeat(64); await fs.writeFile(filename, JSON.stringify(record));
+    }
+  }
+  assert.equal((await h.prepareNewsIllustrationArt(h.input([beat()]))).length, 0);
+  assert.equal(h.calls.length, 2); assert.match(h.warnings[0], /saved safely/);
+});
+
+test('undecodable provider artwork is not attached or automatically retried', async t => {
+  const h = await harness(t, async () => Buffer.from('not an image'));
+  assert.equal((await h.prepareNewsIllustrationArt(h.input([beat(), beat('Another supported scene.')]))).length, 0);
+  assert.equal(h.calls.length, 1); assert.equal(h.warnings.length, 1);
+});
+
+test('concurrent retry shares the job cache rather than generating the same scene twice', async t => {
+  const h = await harness(t);
+  const [first, retry] = await Promise.all([h.prepareNewsIllustrationArt(h.input([beat()])), h.prepareNewsIllustrationArt(h.input([beat()]))]);
+  assert.deepEqual(plain(first), plain(retry)); assert.equal(h.calls.length, 1);
+});
+
+test('detailed provider image is compressed within the decoded attachment budget', async t => {
+  const raw = Buffer.alloc(576 * 1024 * 3);
+  let state = 123456789;
+  for (let index = 0; index < raw.length; index++) { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; raw[index] = state >>> 24; }
+  const noisy = await sharp(raw, { raw: { width: 576, height: 1024, channels: 3 } }).png().toBuffer();
+  const h = await harness(t, async () => noisy);
+  const result = await h.prepareNewsIllustrationArt(h.input([beat()]));
+  assert.equal(result.length, 1); assert.ok(Buffer.from(result[0].jpeg, 'base64').length <= 320 * 1024);
+});

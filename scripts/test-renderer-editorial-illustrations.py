@@ -103,6 +103,44 @@ class TestEditorialIllustrations(unittest.TestCase):
             self.assertGreater(sum(ImageStat.Stat(changed.crop((42, 175, 312, 414))).mean), 11)
             self.assertLess(sum(ImageStat.Stat(changed.crop((20, 15, 170, 65))).mean), 5)
 
+    def test_painted_jpeg_is_verified_and_intercut_with_an_animated_detail(self):
+        import base64
+        from io import BytesIO
+        from types import SimpleNamespace
+        from PIL import Image, ImageChops, ImageStat
+
+        with tempfile.TemporaryDirectory(prefix="phoenix-painted-report-") as directory:
+            root = Path(directory)
+            data = BytesIO()
+            Image.new("RGB", (360, 640), "#7D3868").save(data, format="JPEG")
+            pixels = data.getvalue()
+            art = SimpleNamespace(section=0, digest=hashlib.sha256(pixels).hexdigest(), jpeg=base64.b64encode(pixels).decode())
+            painting = self.renderer["verified_painted_scene"](art, root)
+            self.assertEqual(Path(painting).read_bytes(), pixels)
+            with self.assertRaisesRegex(ValueError, "could not be verified"):
+                self.renderer["verified_painted_scene"](SimpleNamespace(**{**vars(art), "digest": "a" * 64}), root)
+            existing, result = root / "illustration.png", root / "result.mp4"
+            illustration = {"kind": "editorial-2d-v1", "subject": "documents", "label": "Illustration"}
+            speech = "Their family handed the gold jewellery to police."
+            self.renderer["render_editorial_illustration"](illustration, speech, existing, (360, 640))
+            ffmpeg = subprocess.check_output(["node", "-p", "require('@ffmpeg-installer/ffmpeg').path"],
+                                            cwd=Path(__file__).resolve().parent.parent, text=True, timeout=10).strip()
+            shot = {"illustration": illustration, "narration": speech, "path": str(existing), "paintingPath": painting,
+                    "paintingHash": art.digest, "start": 0, "end": 3.8, "sourceStart": 0, "playbackRate": 1}
+            with patch.dict(self.renderer, {"_shot_cache_directory": lambda: root / "cache"}):
+                self.renderer["render_timeline"]([shot], result, (360, 640), ffmpeg)
+            frames = []
+            for index, second in enumerate((.45, 1.8, 2.95)):
+                picture = root / f"frame-{index}.png"
+                subprocess.run([ffmpeg, "-v", "error", "-ss", str(second), "-i", str(result), "-frames:v", "1", str(picture)],
+                               check=True, capture_output=True, timeout=15)
+                with Image.open(picture) as frame:
+                    frames.append(frame.convert("RGB"))
+            red, green, blue = frames[0].getpixel((180, 200))
+            self.assertGreater(red, green + 35)
+            self.assertGreater(blue, green + 24)
+            self.assertGreater(sum(ImageStat.Stat(ImageChops.difference(*frames[1:]).crop((30, 160, 320, 430))).mean), 7)
+
     def test_exact_metadata_rejects_fabricated_images_prompts_and_unlabelled_depictions(self):
         valid = {"kind": "editorial-2d-v1", "subject": "legal", "label": "Illustration"}
         self.assertEqual(self.renderer["editorial_illustration"](valid), valid)

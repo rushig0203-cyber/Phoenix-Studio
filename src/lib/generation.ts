@@ -30,6 +30,7 @@ import { newsPresentation, newsAllowsNarrationBed, stockNarrationPresentation, s
 import { selectStockRecording, stockRecordingFile, stockRecordingMetadata, type StockRecordingSelection } from "./stockMusicLibrary";
 import { artifactReference, type ReviewArtifacts } from "./reviewArtifacts";
 import { parseSrt, validateTimedCaptions } from "./timedCaptions";
+import { prepareNewsIllustrationArt } from "./newsIllustrationArt";
 import { prepareStockCreation, type StockPreparation } from "./stockPreparation";
 import { planCreativeBrief, creativeBriefInstructions, type CreativeBrief, type CreativeBriefAttempt } from "./creativeBrief";
 import { stockNarrationDirection } from "./creativeDirection";
@@ -68,6 +69,7 @@ export type GenerationInput = {
   recommendation?: { id: string; premise: string; visualSubject?: string };
   narrationPresentation?: "measured-speech-v1";
   narrationBed?: StockRecordingSelection | null;
+  newsArtNotice?: string;
   topic: string;
   script?: string;
   scriptOrigin?: "owner" | "local-model";
@@ -411,7 +413,8 @@ export async function requireStockStoryboardRenderer(approvedFootage = false, ne
   if (news && !supportsNewsPresentation(api?.components?.schemas?.TaskVideoRequest?.properties)) throw new Error("Update and restart the local renderer for measured news captions before creating this report. Existing videos and narration are retained.");
   if (measuredNarration && !supportsStockNarrationPresentation(api?.components?.schemas?.TaskVideoRequest?.properties)) throw new Error("Restart the updated stock renderer for measured narration, captions and scene cuts.");
   if (localVoice && !supportsLocalStockVoice(api?.components?.schemas?.TaskVideoRequest?.properties)) throw new Error("Update and restart the stock renderer for offline local narration. The selected local voice will not be replaced with an online voice.");
-  return Boolean(api?.components?.schemas?.PhoenixStoryBeat?.properties?.still);
+  return { referencePhotos: Boolean(api?.components?.schemas?.PhoenixStoryBeat?.properties?.still),
+    paintedScenes: Boolean(api?.components?.schemas?.TaskVideoRequest?.properties?.phoenix_news_art) };
 }
 
 export async function generatorReachable() {
@@ -921,7 +924,7 @@ async function completeStockJob(job: LocalGenerationJob, input: GenerationInput,
       checks: [input.scriptOrigin === "owner" ? "Owner narration preserved" : "Model-written narration with no generic fallback", ...(input.editorial?.checks || []), illustrationCount || photos.length ? visualRights : "Free Pexels footage searched in visual-brief order", "Video and audio streams validated", retained ? "Actual timed captions and clean narrated master retained" : "Legacy render: caption and music artifacts were not verified", "No paid AI video provider used"],
       visualBrief: stockSearchTerms(input),
       storyboard: actualShots,
-      warning: `${input.research ? input.research.limitation + " " : ""}${retained && !retained.musicPresent && (!measured || input.narrationBed) ? "Background music was not mixed successfully; narration is retained. " : !retained ? "Legacy caption/music status needs manual review. " : ""}Review every shot against the narration before posting.`,
+      warning: `${input.research ? input.research.limitation + " " : ""}${input.newsArtNotice ? input.newsArtNotice + " " : ""}${retained && !retained.musicPresent && (!measured || input.narrationBed) ? "Background music was not mixed successfully; narration is retained. " : !retained ? "Legacy caption/music status needs manual review. " : ""}Review every shot against the narration before posting.`,
     },
     processing: { jobId: job.id, start: 0, end: media.duration, format: input.aspect, score: textCheck.score, scoreKind: "script-checks", rank: 0, reason: textCheck.reason, status: "COMPLETED" },
     delivery: {
@@ -1117,18 +1120,24 @@ async function startStockJob(job: LocalGenerationJob, input: GenerationInput) {
   if (await existingReadyOutput(job, input)) return;
   if (!(await generatorReachable())) throw new Error("The free local stock-video service is offline.");
   const measured = input.narrationPresentation === "measured-speech-v1";
-  const acceptsReferencePhotos = await requireStockStoryboardRenderer(Boolean(input.storyboard?.some(beat => beat.assetId)) || Boolean(input.research) || measured, Boolean(input.research), input.voice === "local-windows-voice", input.newsVisualPolicy, measured);
+  const renderer = await requireStockStoryboardRenderer(Boolean(input.storyboard?.some(beat => beat.assetId)) || Boolean(input.research) || measured, Boolean(input.research), input.voice === "local-windows-voice", input.newsVisualPolicy, measured);
   await updateJob(job.id, { progress: 5, stage: "Preparing the script and exact footage through the shared creation pipeline" });
   const plan = await prepareStockCreation(input, input.stockPreparation?.scenes, (saved, _scenes, stage) => updateJob(job.id, { stage, duration: saved.duration, requestedDuration: saved.requestedDuration ?? saved.duration, requestJson: JSON.stringify(saved) }));
   const script = plan.input.script!;
   const storyboard = plan.input.storyboard!;
-  if (storyboard.some(beat => beat.still) && !acceptsReferencePhotos) throw new Error("Restart the updated local renderer to use the saved reference photos. Your draft is retained.");
+  if (storyboard.some(beat => beat.still) && !renderer.referencePhotos) throw new Error("Restart the updated local renderer to use the saved reference photos. Your draft is retained.");
   const prepared: GenerationInput = { ...plan.input, rendererProtocol: 1, newsVisualPolicy: plan.input.research ? plan.input.newsVisualPolicy || NEWS_STOCK_VISUAL_POLICY : undefined, visualTerms: storyboard.map(beat => beat.query), visualTermsOrigin: input.visualTermsOrigin || (input.visualTerms?.length ? "owner" : "local-model") };
   if (measured) {
     if (prepared.research && !newsAllowsNarrationBed(prepared.newsVisualPolicy, prepared.research, script)) prepared.narrationBed = null;
     else if (prepared.narrationBed === undefined) prepared.narrationBed = await chooseNarrationBed(job, prepared);
   }
   const bed = measured ? prepared.narrationBed : undefined;
+  delete prepared.newsArtNotice;
+  const art = renderer.paintedScenes && prepared.research && prepared.newsVisualPolicy === NEWS_MIXED_VISUAL_POLICY
+    ? await prepareNewsIllustrationArt({ jobId: job.id, research: prepared.research, storyboard,
+      onWarning: warning => { prepared.newsArtNotice = warning; },
+      onProgress: () => updateJob(job.id, { stage: "Painting original illustrations for the report" }).then(() => undefined),
+    }) : [];
   await updateJob(job.id, { progress: 12, stage: "Submitting the script to the local stock-video renderer", requestJson: JSON.stringify(prepared) });
   let response: Response;
   await retainExternalRender(job.id);
@@ -1168,6 +1177,7 @@ async function startStockJob(job: LocalGenerationJob, input: GenerationInput) {
       ...(measured ? stockNarrationPresentation(prepared.aspect) : {}),
       ...(prepared.research ? newsPresentation(prepared.aspect) : {}),
       ...(bed ? { phoenix_music_bed: { library: bed.library, trackId: bed.trackId, offsetSeconds: bed.offsetSeconds } } : {}),
+      ...(art.length ? { phoenix_news_art: art } : {}),
       }),
       signal: AbortSignal.timeout(30_000),
     });
