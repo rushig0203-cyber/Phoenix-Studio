@@ -181,6 +181,96 @@ class TestEditorialIllustrations(unittest.TestCase):
             self.assertLess(sum(ImageStat.Stat(delta.crop((6, 96, 35, 525))).mean), 2)
             self.assertLess(sum(ImageStat.Stat(delta.crop((9, 8, 125, 55))).mean), 4)
 
+    def test_layered_scene_has_independent_decoded_motion(self):
+        import base64
+        import hashlib
+        import importlib.util
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from PIL import Image, ImageChops, ImageDraw, ImageStat
+
+        fixture = Path(__file__).with_name("test-renderer-news-policy.py")
+        spec = importlib.util.spec_from_file_location("layer_motion_fixture", fixture)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.compositor = SimpleNamespace()
+        exec(compile(module.added_source("app/services/phoenix_layered_motion.py"), "shipped-layered-motion", "exec"), vars(self.compositor))
+        self.ffmpeg = subprocess.check_output(["node", "-p", "require('@ffmpeg-installer/ffmpeg').path"],
+                                              cwd=Path(__file__).resolve().parent.parent, text=True, timeout=10).strip()
+
+        with tempfile.TemporaryDirectory(prefix="phoenix-layered-news-") as workspace:
+            root = Path(workspace)
+            background, original, sprite, video = (root / filename for filename in ("base.jpg", "art.jpg", "sprite.png", "test.mp4"))
+            size = (360, 640)
+            with Image.new("RGB", size, (43, 66, 84)) as picture:
+                draw = ImageDraw.Draw(picture)
+                for y in range(100, 640, 23):
+                    for x in range(0, 355, 29):
+                        draw.line((x, y + 5, x + 19, y), fill=(45 + x % 30, 69 + y % 31, 105), width=3)
+                picture.save(background, quality=95)
+            with Image.new("RGB", size, "#BD96CE") as picture:
+                picture.save(original, quality=95)
+            with Image.new("RGBA", (150, 93)) as cutout:
+                draw = ImageDraw.Draw(cutout)
+                draw.polygon([(10, 46), (50, 9), (89, 35), (128, 24), (139, 56), (92, 76), (49, 65)], fill=(248, 154, 37, 255))
+                draw.ellipse((110, 38, 120, 48), fill=(30, 20, 5, 255))
+                cutout.save(sprite)
+
+            background_bytes, cutout_bytes = background.read_bytes(), sprite.read_bytes()
+            motion = SimpleNamespace(background=base64.b64encode(background_bytes).decode(), sprite=base64.b64encode(cutout_bytes).decode(),
+                                     digest=hashlib.sha256(background_bytes + cutout_bytes).hexdigest(),
+                                     placement=(220, 381, 400, 212), mode="glide")
+            self.assertRaisesRegex(ValueError, "motion layers|moving layers", self.renderer["verified_layered_scene"],
+                                   SimpleNamespace(section=1, motion=SimpleNamespace(**{**vars(motion), "digest": "0" * 64})), root)
+            layers = self.renderer["verified_layered_scene"](SimpleNamespace(section=0, motion=motion), root)
+            self.assertEqual(layers["motionLayerHash"], motion.digest)
+            self.assertEqual(Path(layers["motionBackgroundPath"]).name, "editorial-backdrop-000.jpg")
+            self.assertEqual(Path(layers["motionSpritePath"]).name, "editorial-sprite-000.png")
+            shot = {"illustration": {"kind": "editorial-2d-v1", "subject": "documents", "label": "Illustration"},
+                    "narration": "The bird glided past the trees.", "path": str(original),
+                    "paintingHash": hashlib.sha256(original.read_bytes()).hexdigest(), "editorialMotion": "painted-editorial-motion-v1",
+                    "start": 0, "end": 2.47, "sourceStart": 0, "playbackRate": 1, **layers}
+            with patch.dict(self.renderer, {"_shot_cache_directory": lambda: root / "cache"}), \
+                    patch.dict(sys.modules, {"app.services.phoenix_layered_motion": self.compositor}):
+                cache = self.renderer["_ShotCache"](self.ffmpeg)
+                first_key = cache.key(shot, 74, size)
+                self.assertTrue(first_key)
+                self.assertNotEqual(first_key, cache.key({**shot, "motionMode": "lift"}, 74, size))
+                self.assertNotEqual(first_key, cache.key({**shot, "motionPlacement": (282, 381, 400, 212)}, 74, size))
+                self.renderer["render_timeline"]([shot], video, size, self.ffmpeg)
+                Path(layers["motionSpritePath"]).write_bytes(b"tampered cached asset")
+                with self.assertRaisesRegex(ValueError, "motion layers changed"):
+                    self.renderer["render_timeline"]([shot], root / "invalid.mp4", size, self.ffmpeg)
+
+            frames = []
+            try:
+                for index, stamp in enumerate((.12, 1.24, 2.34)):
+                    decoded = root / f"frame-{index}.png"
+                    subprocess.run([self.ffmpeg, "-v", "error", "-threads", "1", "-ss", str(stamp), "-i", str(video), "-frames:v", "1", str(decoded)],
+                                   check=True, capture_output=True, timeout=20)
+                    with Image.open(decoded) as image:
+                        frames.append(image.convert("RGB"))
+                def center(frame):
+                    points = [index % size[0] for index, (red, green, blue) in enumerate(frame.getdata())
+                              if red > 190 and 80 < green < 183 and blue < 95]
+                    self.assertGreater(len(points), 1800)
+                    return sum(points) / len(points)
+                early, middle, late = map(center, frames)
+                self.assertGreater(middle - early, 13)
+                self.assertGreater(late - middle, 13)
+                with ImageChops.difference(frames[0], frames[-1]) as difference:
+                    for bounds in ((35, 90, 320, 220), (35, 410, 320, 590), (5, 5, 110, 65)):
+                        with difference.crop(bounds) as unchanged:
+                            self.assertLess(sum(ImageStat.Stat(unchanged).mean), 2.5)
+            finally:
+                for picture in frames:
+                    picture.close()
+
     def test_exact_metadata_rejects_fabricated_images_prompts_and_unlabelled_depictions(self):
         valid = {"kind": "editorial-2d-v1", "subject": "legal", "label": "Illustration"}
         self.assertEqual(self.renderer["editorial_illustration"](valid), valid)

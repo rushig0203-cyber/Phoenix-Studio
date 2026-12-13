@@ -5,6 +5,7 @@ import type { StockBeat, StockShot } from "./stockStoryboard";
 export const NEWS_STOCK_VISUAL_POLICY = "context-only-no-supplement-v1";
 export const NEWS_MIXED_VISUAL_POLICY = "context-stock-or-editorial-2d-v2";
 export const NEWS_PAINTED_VISUAL_POLICY = "painted-editorial-motion-v1";
+export const NEWS_LAYER_PROTOCOL = "fixed-camera-sprite-v1";
 export const MAX_PAINTED_NEWS_SCENES = 6;
 export const NEWS_VISUAL_DISCLOSURE = "Visuals are illustrative.";
 export function hasNewsVisualDisclosure(script: string) {
@@ -71,15 +72,19 @@ export function supportsNewsStockVisualPolicy(properties: unknown, policy: NewsV
   return variants.some(variant => values(variant).includes(policy)) && variants.every(variant => variant?.type === "null" || (values(variant).length > 0 && values(variant).every(value => newsVisualPolicies.includes(value as NewsVisualPolicy))));
 }
 
-export function assertNewsStockRender(policy: unknown, approved: StockBeat[] | undefined, shots: StockShot[], expectedPaintingHashes?: readonly string[]) {
+export function assertNewsStockRender(policy: unknown, approved: StockBeat[] | undefined, shots: StockShot[], expectedPaintingHashes?: readonly string[], expectedMotionLayerHashes?: readonly string[]) {
   if (policy === NEWS_PAINTED_VISUAL_POLICY) {
     const beats = approved || [];
     assertPaintedNewsPlan(beats);
     if (!expectedPaintingHashes || expectedPaintingHashes.length !== shots.length || shots.length !== beats.length
+      || (expectedMotionLayerHashes !== undefined && (expectedMotionLayerHashes.length !== shots.length
+        || new Set(expectedMotionLayerHashes).size !== shots.length))
       || new Set(expectedPaintingHashes).size !== shots.length || shots.some((shot, index) => {
         const beat = beats[index];
         return shot.editorialMotion !== NEWS_PAINTED_VISUAL_POLICY
           || !isNewsPaintingHash(expectedPaintingHashes[index]) || shot.paintingHash !== expectedPaintingHashes[index]
+          || (expectedMotionLayerHashes !== undefined && (!isNewsPaintingHash(expectedMotionLayerHashes[index])
+            || shot.motionLayerHash !== expectedMotionLayerHashes[index]))
           || shot.timing !== "subtitle-boundary" || shot.playbackRate !== 1
           || JSON.stringify(readNewsIllustration(beat.illustration)) !== JSON.stringify(readNewsIllustration(shot.illustration))
           || shot.assetId !== undefined || shot.still !== undefined || shot.sourcePage || shot.supplementalReason

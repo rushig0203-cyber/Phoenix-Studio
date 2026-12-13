@@ -27,9 +27,18 @@ index 8c90c58..a3df813 100644
  
      raise HttpException(
 diff --git a/app/models/schema.py b/app/models/schema.py
+index c4d12e1..3f48dc4 100644
 --- a/app/models/schema.py
 +++ b/app/models/schema.py
-@@ -38,11 +38,11 @@
+@@ -1,6 +1,6 @@
+ import warnings
+ from enum import Enum
+-from typing import Any, List, Literal, Optional, Union
++from typing import Annotated, Any, List, Literal, Optional, Union
+ 
+ import pydantic
+ from pydantic import BaseModel, ConfigDict, Field
+@@ -38,11 +38,11 @@ class VideoAspect(str, Enum):
  
      def to_resolution(self):
          if self == VideoAspect.landscape:
@@ -44,12 +53,10 @@ diff --git a/app/models/schema.py b/app/models/schema.py
          raise ValueError(f"unsupported video aspect: {self}")
  
  
-@@ -68,6 +68,53 @@
-     # 本地上传素材不需要填写；写入任务文件前仍会按字段白名单重新构造，
-     # 避免外部请求传入的签名 URL、凭据或无关字段进入持久化数据。
+@@ -70,6 +70,73 @@ class MaterialInfo:
      source_info: Optional[dict[str, Any]] = None
-+
-+
+ 
+ 
 +class PhoenixEditorialIllustration(BaseModel):
 +    model_config = ConfigDict(extra="forbid")
 +    kind: Literal["editorial-2d-v1"]
@@ -83,11 +90,31 @@ diff --git a/app/models/schema.py b/app/models/schema.py
 +        return self
 +
 +
++NormalizedPaintedPosition = Annotated[int, Field(ge=0, le=1000, strict=True)]
++
++
++class PhoenixPaintedMotion(BaseModel):
++    model_config = ConfigDict(extra="forbid")
++    background: str = Field(min_length=64, max_length=436908)
++    sprite: str = Field(min_length=64, max_length=436908)
++    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
++    placement: tuple[NormalizedPaintedPosition, NormalizedPaintedPosition, NormalizedPaintedPosition, NormalizedPaintedPosition]
++    mode: Literal["glide", "hinge", "lift", "flutter"]
++
++    @pydantic.model_validator(mode="after")
++    def valid_placement(self):
++        left, top, width, height = self.placement
++        if min(width, height) < 10 or left + width > 1000 or top + height > 1000:
++            raise ValueError("The painted subject must fit its approved scene placement.")
++        return self
++
++
 +class PhoenixPaintedScene(BaseModel):
 +    model_config = ConfigDict(extra="forbid")
 +    section: int = Field(ge=0, le=17, strict=True)
 +    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
 +    jpeg: str = Field(min_length=64, max_length=436908)
++    motion: Optional[PhoenixPaintedMotion] = None
 +
 +
 +class PhoenixMusicBed(BaseModel):
@@ -95,10 +122,12 @@ diff --git a/app/models/schema.py b/app/models/schema.py
 +    library: Literal["cc0-lofi-v1"]
 +    trackId: str = Field(min_length=1, max_length=80, pattern=r"^[a-z0-9-]+$")
 +    offsetSeconds: float = Field(default=0, ge=0, le=12, allow_inf_nan=False)
- 
- 
++
++
  class VideoParams(BaseModel):
-@@ -95,6 +142,15 @@
+     """
+     {
+@@ -95,6 +162,16 @@ class VideoParams(BaseModel):
      video_clip_duration: int = Field(default=5, ge=1)
      video_clip_speed: Optional[float] = 1.0
      match_materials_to_script: bool = False
@@ -107,6 +136,7 @@ diff --git a/app/models/schema.py b/app/models/schema.py
 +    phoenix_artifacts_version: Optional[Literal[1]] = None
 +    phoenix_local_voice_protocol: Optional[Literal["windows-speech-events-v1"]] = None
 +    phoenix_news_visual_policy: Optional[Literal["context-only-no-supplement-v1", "context-stock-or-editorial-2d-v2", "painted-editorial-motion-v1"]] = None
++    phoenix_news_layer_protocol: Optional[Literal["fixed-camera-sprite-v1"]] = None
 +    phoenix_news_caption_style: Optional[Literal["measured-phrases-v1"]] = None
 +    phoenix_narration_protocol: Optional[Literal["measured-speech-v1"]] = None
 +    phoenix_music_bed: Optional[PhoenixMusicBed] = None
@@ -114,7 +144,7 @@ diff --git a/app/models/schema.py b/app/models/schema.py
      video_count: int = Field(default=1, ge=1)
  
      video_source: Optional[str] = "pexels"
-@@ -131,10 +187,38 @@
+@@ -131,11 +208,45 @@ class VideoParams(BaseModel):
      font_size: int = 60
      stroke_color: Optional[str] = "#000000"
      stroke_width: float = 1.5
@@ -126,13 +156,19 @@ diff --git a/app/models/schema.py b/app/models/schema.py
      paragraph_number: int = Field(default=1, ge=1, le=10)
      video_script_prompt: str = Field(default="", max_length=2000)
      custom_system_prompt: str = Field(default="", max_length=8000)
-+
+ 
 +    @pydantic.model_validator(mode="after")
 +    def editorial_policy(self):
 +        if self.phoenix_news_visual_policy == "painted-editorial-motion-v1" and (
 +                self.phoenix_narration_protocol != "measured-speech-v1" or not self.phoenix_storyboard
 +                or not self.phoenix_news_art or len(self.phoenix_news_art) != len(self.phoenix_storyboard)):
 +            raise ValueError("Painted News needs a verified painting and measured speech for every scene.")
++        if self.phoenix_news_layer_protocol == "fixed-camera-sprite-v1":
++            if (self.phoenix_news_visual_policy != "painted-editorial-motion-v1" or not self.phoenix_news_art
++                    or any(art.motion is None for art in self.phoenix_news_art)):
++                raise ValueError("Fixed-camera News requires approved background and moving subject layers for every scene.")
++        elif any(art.motion is not None for art in self.phoenix_news_art or []):
++            raise ValueError("Moving subject layers require the fixed-camera News protocol.")
 +        if self.phoenix_news_art:
 +            sections = {art.section for art in self.phoenix_news_art}
 +            if (self.phoenix_news_visual_policy not in ("context-stock-or-editorial-2d-v2", "painted-editorial-motion-v1") or not self.phoenix_storyboard
@@ -151,13 +187,15 @@ diff --git a/app/models/schema.py b/app/models/schema.py
 +            if self.phoenix_news_visual_policy is not None:
 +                raise ValueError("Wikimedia reference photos are not accepted in news workflows; use approved contextual stock or the existing labeled illustration flow.")
 +        return self
- 
++
  
  class SubtitleRequest(BaseModel):
+     video_script: str
 diff --git a/app/services/task.py b/app/services/task.py
+index a310390..77b0736 100644
 --- a/app/services/task.py
 +++ b/app/services/task.py
-@@ -13,13 +13,14 @@
+@@ -13,13 +13,14 @@ from loguru import logger
  
  from app.config import config
  from app.models import const
@@ -173,7 +211,7 @@ diff --git a/app/services/task.py b/app/services/task.py
      sonilo,
      subtitle,
      task_artifacts,
-@@ -522,13 +523,24 @@
+@@ -522,13 +523,24 @@ def generate_audio(
              return reusable_preview
  
          logger.info("no custom audio file provided, using TTS to generate audio.")
@@ -205,7 +243,7 @@ diff --git a/app/services/task.py b/app/services/task.py
          if sub_maker is None:
              _mark_task_failed(
                  task_id,
-@@ -793,7 +805,8 @@
+@@ -793,7 +805,8 @@ def _record_loomloom_run_reference(
  
  
  def generate_final_videos(
@@ -215,7 +253,7 @@ diff --git a/app/services/task.py b/app/services/task.py
  ):
      final_video_paths = []
      combined_video_paths = []
-@@ -820,18 +833,24 @@
+@@ -820,18 +833,24 @@ def generate_final_videos(
              utils.task_dir(task_id), f"combined-{index}.mp4"
          )
          logger.info(f"\n\n## combining video: {index} => {combined_video_path}")
@@ -252,7 +290,7 @@ diff --git a/app/services/task.py b/app/services/task.py
  
          _progress += 50 / params.video_count / 2
          sm.state.update_task(task_id, progress=_progress)
-@@ -840,7 +859,7 @@
+@@ -840,7 +859,7 @@ def generate_final_videos(
  
          # 视频配乐模式先明确禁用默认 BGM 解析，避免旧任务残留的 bgm_file 被
          # 误用。只有音量大于 0 才生成代理并调用付费 API；0 音量统一跳过。
@@ -261,7 +299,7 @@ diff --git a/app/services/task.py b/app/services/task.py
          if video_music_requested:
              service = video_music_provider["service"]
              display_name = video_music_provider["display_name"]
-@@ -1394,9 +1413,29 @@
+@@ -1394,9 +1413,29 @@ def _run_pipeline(
          return {"audio_file": audio_file, "audio_duration": audio_duration}
  
      # 4. Generate subtitle
@@ -294,7 +332,7 @@ diff --git a/app/services/task.py b/app/services/task.py
  
      if stop_at == "subtitle":
          sm.state.update_task(
-@@ -1410,13 +1449,39 @@
+@@ -1410,13 +1449,39 @@ def _run_pipeline(
      sm.state.update_task(task_id, state=const.TASK_STATE_PROCESSING, progress=40)
  
      # 5. Get video materials
@@ -341,7 +379,7 @@ diff --git a/app/services/task.py b/app/services/task.py
      if not downloaded_videos:
          return _mark_task_failed(
              task_id,
-@@ -1449,6 +1514,8 @@
+@@ -1449,6 +1514,8 @@ def _run_pipeline(
              audio_file,
              subtitle_path,
              audio_duration,
@@ -350,7 +388,7 @@ diff --git a/app/services/task.py b/app/services/task.py
          )
      )
  
-@@ -1466,7 +1533,8 @@
+@@ -1466,7 +1533,8 @@ def _run_pipeline(
      # 7. 先完成视频生成任务，再按需提交跨平台发布。第三方上传可能耗时
      # 数分钟，不应阻塞视频结果返回，也不能反向影响已经生成的成片。
      cross_post_enabled = (
@@ -360,7 +398,7 @@ diff --git a/app/services/task.py b/app/services/task.py
          and upload_post.upload_post_service.auto_upload
      )
      platforms = (
-@@ -1493,7 +1561,11 @@
+@@ -1493,7 +1561,11 @@ def _run_pipeline(
          "cross_post_error": None,
          "cross_post_owner": _cross_post_process_owner if should_cross_post else None,
          "warnings": generation_warnings or None,
@@ -652,9 +690,10 @@ index 2176fa1..2fc193a 100644
                  return _FakeVideoClip(end_time - start_time)
 diff --git a/app/services/phoenix_storyboard.py b/app/services/phoenix_storyboard.py
 new file mode 100644
+index 0000000..4d2730f
 --- /dev/null
 +++ b/app/services/phoenix_storyboard.py
-@@ -0,0 +1,1393 @@
+@@ -0,0 +1,1469 @@
 +"""Narration-timed approved stock and explicit original editorial illustrations."""
 +
 +import hashlib
@@ -1141,6 +1180,9 @@ new file mode 100644
 +                recipe.update(version=7, illustration=shot["illustration"], narration=shot["narration"], painting=shot.get("paintingHash"))
 +                if shot.get("editorialMotion"):
 +                    recipe.update(version=8, motion=shot["editorialMotion"])
++                if shot.get("motionLayerHash"):
++                    recipe.update(version=9, layer=shot["motionLayerHash"], placement=shot["motionPlacement"],
++                                  motion_mode=shot["motionMode"], layer_protocol=shot["motionLayerProtocol"])
 +            if shot.get("still"):
 +                recipe.update(version=5, still=shot["still"])
 +            return hashlib.sha256(json.dumps(recipe, sort_keys=True).encode()).hexdigest()
@@ -1701,6 +1743,57 @@ new file mode 100644
 +    return str(image)
 +
 +
++def verified_layered_scene(art, directory):
++    """Verify the exact bytes and decoded formats before admitting the moving layers."""
++    import base64
++    import binascii
++    from io import BytesIO
++    from PIL import Image
++
++    layer = art.motion
++    try:
++        background = base64.b64decode(layer.background, validate=True)
++        sprite = base64.b64decode(layer.sprite, validate=True)
++        if (not all(0 < len(data) <= 320 * 1024 for data in (background, sprite))
++                or hashlib.sha256(background + sprite).hexdigest() != layer.digest):
++            raise ValueError("Moving layers did not match their approved hash.")
++        with Image.open(BytesIO(background)) as image:
++            if image.format != "JPEG" or not 256 <= image.width <= 576 or not 450 <= image.height <= 1024:
++                raise ValueError("The moving scene background is not a bounded vertical JPEG.")
++            image.verify()
++        with Image.open(BytesIO(sprite)) as image:
++            if (image.format != "PNG" or image.mode != "RGBA" or image.n_frames != 1
++                    or not 4 <= image.width <= 576 or not 4 <= image.height <= 1024):
++                raise ValueError("The moving scene subject is not a bounded transparent PNG.")
++            image.verify()
++    except (binascii.Error, OSError, ValueError, Image.DecompressionBombError) as error:
++        raise ValueError("The approved moving layers could not be verified for this report.") from error
++    background_path = Path(directory) / f"editorial-backdrop-{art.section:03}.jpg"
++    sprite_path = Path(directory) / f"editorial-sprite-{art.section:03}.png"
++    if background_path.is_symlink() or sprite_path.is_symlink():
++        raise ValueError("The moving layers have an unsafe destination.")
++    background_path.write_bytes(background)
++    sprite_path.write_bytes(sprite)
++    return {"motionLayerHash": layer.digest, "motionLayerProtocol": "fixed-camera-sprite-v1",
++            "motionPlacement": layer.placement, "motionMode": layer.mode,
++            "motionBackgroundPath": str(background_path), "motionSpritePath": str(sprite_path)}
++
++
++def verify_saved_motion_layers(shot):
++    digest = hashlib.sha256()
++    for name in ("motionBackgroundPath", "motionSpritePath"):
++        file = Path(shot[name])
++        if file.is_symlink() or not file.is_file():
++            raise ValueError("A validated motion layer is missing from this scene.")
++        with file.open("rb") as handle:
++            data = handle.read(320 * 1024 + 1)
++        if not 0 < len(data) <= 320 * 1024:
++            raise ValueError("A moving layer exceeds the approved size.")
++        digest.update(data)
++    if digest.hexdigest() != shot["motionLayerHash"]:
++        raise ValueError("The painted motion layers changed after approval.")
++
++
 +def prepare_painted_canvas(path, resolution):
 +    from PIL import Image, ImageOps
 +
@@ -1813,6 +1906,9 @@ new file mode 100644
 +    still_bytes = 0
 +    attached_art = getattr(params, "phoenix_news_art", None) or ()
 +    paintings = {art.section: art for art in attached_art}
++    layered = getattr(params, "phoenix_news_layer_protocol", None) == "fixed-camera-sprite-v1"
++    if layered and (not strict_painting or not attached_art or any(getattr(art, "motion", None) is None for art in attached_art)):
++        raise ValueError("Each fixed-camera News scene requires its original approved moving subject.")
 +    if strict_painting and (not measured_policy or len(attached_art) != len(beats)
 +                            or set(paintings) != set(range(len(beats)))
 +                            or any(not beat.get("illustration") for beat in beats)):
@@ -1829,6 +1925,8 @@ new file mode 100644
 +                art = paintings[index]
 +                shot.update(path=verified_painted_scene(art, utils.task_dir(task_id)), paintingHash=art.digest,
 +                            editorialMotion="painted-editorial-motion-v1")
++                if layered:
++                    shot.update(verified_layered_scene(art, utils.task_dir(task_id)))
 +            else:
 +                shot["path"] = os.path.join(utils.task_dir(task_id), f"editorial-{index:03}.png")
 +                render_editorial_illustration(illustration, beat["narration"], shot["path"], resolution)
@@ -1927,7 +2025,9 @@ new file mode 100644
 +                break
 +        if cursor < beat["end"] - 0.001:
 +            raise ValueError(f"Section {index + 1} ({beat['query']}) has only {cursor - beat['start']:.2f}s of usable native-speed stock for {beat['end'] - beat['start']:.2f}s of narration. No relevant additional footage was found; unrelated, slowed, repeated or frozen footage was not substituted.")
-+    private_fields = ("path", "sourceStart", "paintingPath") if strict_painting else ("path", "sourceStart", "paintingPath", "paintingHash")
++    private_fields = ("path", "sourceStart", "paintingPath", "motionBackgroundPath", "motionSpritePath")
++    if not strict_painting:
++        private_fields += ("paintingHash",)
 +    public = [{key: value for key, value in shot.items() if key not in private_fields} for shot in timeline]
 +    if not task_artifacts.patch_script_data(task_id, phoenix_storyboard=public, material_sources=sources):
 +        raise ValueError("Could not save the storyboard and footage source records. Check available disk space and retry.")
@@ -1955,6 +2055,10 @@ new file mode 100644
 +                raise ValueError("Editorial illustrations require their original artwork, starting at zero.")
 +            if animated and _file_digest(shot["path"]) != shot.get("paintingHash"):
 +                raise ValueError("Painted News artwork changed after the scene was approved.")
++            if shot.get("motionLayerProtocol"):
++                if not animated or shot["motionLayerProtocol"] != "fixed-camera-sprite-v1":
++                    raise ValueError("Unsupported motion layers for this editorial scene.")
++                verify_saved_motion_layers(shot)
 +        if shot.get("still"):
 +            approved_wikimedia_still(shot["still"])
 +            if (Path(shot["path"]).suffix.lower() != ".png" or shot["sourceStart"] != 0
@@ -1991,11 +2095,22 @@ new file mode 100644
 +                    # Render one bounded portrait-sized painting at a time. The
 +                    # one extra pose covers encoders that round the input EOF down.
 +                    art_size = (max(64, min(width, round(width * .67))), max(64, min(height, round(height * .67))))
-+                    with prepare_painted_canvas(source, art_size) as canvas:
-+                        for frame in range((frames + 1) // 2 + 1):
-+                            with painted_motion_frame(canvas, frame / motion_fps, shot["illustration"]["subject"], shot["narration"]) as picture:
-+                                label_painted_frame(picture)
-+                                picture.save(poses / f"{frame:04}.jpg", quality=90)
++                    if shot.get("motionLayerProtocol") == "fixed-camera-sprite-v1":
++                        from app.services.phoenix_layered_motion import prepare_layered_editorial, layered_editorial_frame
++
++                        plate, sprite = prepare_layered_editorial(shot["motionBackgroundPath"], shot["motionSpritePath"],
++                                                                 art_size, shot["motionPlacement"])
++                        with plate, sprite:
++                            for frame in range((frames + 1) // 2 + 1):
++                                with layered_editorial_frame(plate, sprite, frame / motion_fps, frames / _OUTPUT_FPS, shot["motionMode"]) as picture:
++                                    label_painted_frame(picture)
++                                    picture.save(poses / f"{frame:04}.jpg", quality=90)
++                    else:
++                        with prepare_painted_canvas(source, art_size) as canvas:
++                            for frame in range((frames + 1) // 2 + 1):
++                                with painted_motion_frame(canvas, frame / motion_fps, shot["illustration"]["subject"], shot["narration"]) as picture:
++                                    label_painted_frame(picture)
++                                    picture.save(poses / f"{frame:04}.jpg", quality=90)
 +                    source = str(poses / "%04d.jpg")
 +                    image_input = ["-framerate", str(motion_fps)]
 +                elif shot.get("illustration"):
@@ -2048,6 +2163,115 @@ new file mode 100644
 +        run(["-f", "concat", "-safe", "1", "-i", manifest.as_posix(), "-c", "copy", "-movflags", "+faststart", str(assembled)])
 +        os.replace(assembled, output)
 +    return str(output)
+diff --git a/app/services/phoenix_layered_motion.py b/app/services/phoenix_layered_motion.py
+new file mode 100644
+index 0000000..c6a7959
+--- /dev/null
++++ b/app/services/phoenix_layered_motion.py
+@@ -0,0 +1,103 @@
++"""Fixed-camera compositing for approved painted-background and cutout assets."""
++
++import math
++
++from PIL import Image, ImageOps
++
++
++def prepare_layered_editorial(background_path, sprite_path, canvas_size, placement):
++    """Fit the background and keep the cutout's anchor in original image coordinates."""
++    width, height = canvas_size
++    if not (64 <= width <= 1280 and 64 <= height <= 1280):
++        raise ValueError("The painted scene canvas has unsupported dimensions.")
++    if (len(placement) != 4 or any(type(value) is not int for value in placement)
++            or any(not 0 <= value <= 1000 for value in placement)):
++        raise ValueError("Scene placement must contain four normalized integers.")
++    left, top, placed_width, placed_height = placement
++    if min(placed_width, placed_height) < 10 or left + placed_width > 1000 or top + placed_height > 1000:
++        raise ValueError("The approved subject placement falls outside the artwork.")
++
++    with Image.open(background_path) as picture:
++        if picture.format != "JPEG" or max(picture.size) > 1280 or min(picture.size) < 64:
++            raise ValueError("The painted background must be a bounded JPEG.")
++        with picture.convert("RGB") as converted:
++            fitted = ImageOps.contain(converted, canvas_size, Image.Resampling.LANCZOS)
++    with fitted:
++        backdrop_offset = (round((width - fitted.width) / 2), round((height - fitted.height) / 2))
++        anchor_x = backdrop_offset[0] + (left + placed_width / 2) * fitted.width / 1000
++        anchor_y = backdrop_offset[1] + (top + placed_height / 2) * fitted.height / 1000
++        target = (max(1, round(min(placed_width * fitted.width / 1000, width * .78))),
++                  max(1, round(min(placed_height * fitted.height / 1000, height * .66))))
++        with Image.open(sprite_path) as subject:
++            if (subject.format != "PNG" or subject.mode != "RGBA" or len(subject.getbands()) != 4
++                    or subject.n_frames != 1 or max(subject.size) > 1280 or min(subject.size) < 4):
++                raise ValueError("The painted subject must be a bounded transparent RGBA PNG.")
++            with subject.getchannel("A") as alpha:
++                bounds = alpha.getbbox()
++                alpha_min, alpha_max = alpha.getextrema()
++            if not bounds or alpha_min > 8 or alpha_max < 224:
++                raise ValueError("The painted subject needs both a visible foreground and a transparent edge.")
++            with subject.crop(bounds) as cropped:
++                sprite = ImageOps.contain(cropped, target, Image.Resampling.LANCZOS)
++        if min(sprite.size) < 4:
++            sprite.close()
++            raise ValueError("The painted subject is too small to animate visibly.")
++        backdrop = Image.new("RGB", canvas_size, "#18242B")
++        backdrop.paste(fitted, backdrop_offset)
++
++    anchor_x = min(width - 2 - sprite.width / 2, max(2 + sprite.width / 2, anchor_x))
++    anchor_y = min(height * .79 - sprite.height / 2, max(2 + sprite.height / 2, anchor_y))
++    sprite.info["phoenix_placement"] = (anchor_x, anchor_y)
++    return backdrop, sprite
++
++
++def layered_editorial_frame(background_rgb, sprite_rgba, time_seconds, scene_duration, mode):
++    """Move a single alpha layer over unchanged background pixels."""
++    if not math.isfinite(time_seconds) or not math.isfinite(scene_duration) or scene_duration <= 0:
++        raise ValueError("Layered editorial motion requires positive measured scene timing.")
++    if mode not in ("glide", "hinge", "lift", "flutter"):
++        raise ValueError("The painted subject has an unsupported animation mode.")
++    width, height = background_rgb.size
++    x, y = sprite_rgba.info["phoenix_placement"]
++    t = min(1.0, max(0.0, time_seconds / scene_duration))
++    ease = t * t * (3.0 - 2.0 * t)
++    angle = 0
++    if mode == "glide":
++        x += width * .115 * ease * (1 if x <= width / 2 else -1)
++    elif mode == "lift":
++        # Place the travel on the available side of the approved center.
++        lift = height * .10
++        if y - sprite_rgba.height / 2 - lift < 2:
++            y += lift * (1.0 - ease)
++        else:
++            y -= lift * ease
++    elif mode == "hinge":
++        angle = (ease - .5) * 42
++        pivot_drop = sprite_rgba.height * .32
++        radians = math.radians(angle)
++        x -= pivot_drop * math.sin(radians)
++        y += pivot_drop * (1.0 - math.cos(radians))
++    else:
++        x += width * (.075 * ease + .018 * math.sin(2.5 * math.pi * t)) * (1 if x <= width / 2 else -1)
++        y -= height * .042 * math.sin(math.pi * t)
++        angle = 12 * math.sin(3 * math.pi * t)
++
++    layer = sprite_rgba.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True) if angle else sprite_rgba
++    try:
++        left = min(width - layer.width - 2, max(2, round(x - layer.width / 2)))
++        top = min(round(height * .80) - layer.height, max(2, round(y - layer.height / 2)))
++        if left < 0 or top < 0:
++            # Transparent expanded rotation corners may extend outside the stage.
++            # Check the visible subject, and bound only its painted pixels.
++            with layer.getchannel("A") as alpha:
++                bounds = alpha.getbbox()
++            if not bounds or bounds[2] - bounds[0] > width or bounds[3] - bounds[1] > round(height * .80):
++                raise ValueError("The moving painted subject cannot fit above the caption area.")
++            left = min(width - bounds[2], max(-bounds[0], round(x - layer.width / 2)))
++            top = min(round(height * .80) - bounds[3], max(-bounds[1], round(y - layer.height / 2)))
++        frame = background_rgb.copy()
++        frame.paste(layer, (left, top), layer)
++        return frame
++    finally:
++        if layer is not sprite_rgba:
++            layer.close()
 diff --git a/app/services/phoenix_artifacts.py b/app/services/phoenix_artifacts.py
 new file mode 100644
 index 0000000..37cf817
@@ -2203,7 +2427,7 @@ index 0000000..8a6b086
 +    return measured_words(script, json.loads(sidecar.read_text(encoding="utf-8-sig")), seconds)
 diff --git a/test/services/test_phoenix_storyboard.py b/test/services/test_phoenix_storyboard.py
 new file mode 100644
-index 0000000..d097208
+index 0000000..1c9de91
 --- /dev/null
 +++ b/test/services/test_phoenix_storyboard.py
 @@ -0,0 +1,614 @@

@@ -25,12 +25,12 @@ import type { CreativeGuidance } from "./managerTypes";
 import { generateWritingModel, withWritingSession, isWritingWaitError, WritingQuotaWaitError, isWriterQuotaWaiting, writerQuotaBackupReady } from "./writingModel";
 import { editStockNarration, stockVoiceRate, stockPostCopy, type EditorialReview, type EditorialAttempt, type EditorialCheckpoint } from "./stockEditorial";
 import { NEWS_REPORT_WORDS, newsWritingContext, type NewsResearch } from "./newsResearch";
-import { NEWS_STOCK_VISUAL_POLICY, NEWS_MIXED_VISUAL_POLICY, NEWS_PAINTED_VISUAL_POLICY, supportsNewsStockVisualPolicy, assertNewsStockRender, type NewsVisualPolicy } from "./newsVisualPolicy";
+import { NEWS_STOCK_VISUAL_POLICY, NEWS_MIXED_VISUAL_POLICY, NEWS_PAINTED_VISUAL_POLICY, NEWS_LAYER_PROTOCOL, supportsNewsStockVisualPolicy, assertNewsStockRender, type NewsVisualPolicy } from "./newsVisualPolicy";
 import { newsPresentation, newsAllowsNarrationBed, stockNarrationPresentation, supportsNewsPresentation, supportsStockNarrationPresentation } from "./newsPresentation";
 import { selectStockRecording, stockRecordingFile, stockRecordingMetadata, type StockRecordingSelection } from "./stockMusicLibrary";
 import { artifactReference, type ReviewArtifacts } from "./reviewArtifacts";
 import { parseSrt, validateTimedCaptions } from "./timedCaptions";
-import { NewsArtworkIncompleteError, prepareNewsIllustrationArt } from "./newsIllustrationArt";
+import { NewsArtworkIncompleteError, prepareNewsIllustrationArt, prepareLayeredNewsArt } from "./newsIllustrationArt";
 import { prepareStockCreation, type StockPreparation } from "./stockPreparation";
 import { planCreativeBrief, creativeBriefInstructions, type CreativeBrief, type CreativeBriefAttempt } from "./creativeBrief";
 import { stockNarrationDirection } from "./creativeDirection";
@@ -71,6 +71,7 @@ export type GenerationInput = {
   narrationBed?: StockRecordingSelection | null;
   newsArtNotice?: string;
   newsPaintingHashes?: string[];
+  newsMotionLayerHashes?: string[];
   topic: string;
   script?: string;
   scriptOrigin?: "owner" | "local-model";
@@ -412,6 +413,10 @@ export async function requireStockStoryboardRenderer(approvedFootage = false, ne
   if (news && !supportsNewsStockVisualPolicy(api?.components?.schemas?.TaskVideoRequest?.properties, newsPolicy)) throw new Error("Update and restart the local renderer for news footage and original editorial illustrations. Existing narration, approved shots and exports are retained.");
   if ((newsPolicy === NEWS_MIXED_VISUAL_POLICY || newsPolicy === NEWS_PAINTED_VISUAL_POLICY) && news && !api?.components?.schemas?.PhoenixStoryBeat?.properties?.illustration) throw new Error("Update and restart the local renderer for the exact saved editorial illustration plan before creating this report.");
   if (news && newsPolicy === NEWS_PAINTED_VISUAL_POLICY && !api?.components?.schemas?.TaskVideoRequest?.properties?.phoenix_news_art) throw new Error("Restart the updated renderer to create a full painted News report.");
+  if (news && newsPolicy === NEWS_PAINTED_VISUAL_POLICY
+    && !api?.components?.schemas?.TaskVideoRequest?.properties?.phoenix_news_layer_protocol) {
+    throw new Error("Restart the updated renderer before creating animated News scenes with independent moving subjects.");
+  }
   if (news && !supportsNewsPresentation(api?.components?.schemas?.TaskVideoRequest?.properties)) throw new Error("Update and restart the local renderer for measured news captions before creating this report. Existing videos and narration are retained.");
   if (measuredNarration && !supportsStockNarrationPresentation(api?.components?.schemas?.TaskVideoRequest?.properties)) throw new Error("Restart the updated stock renderer for measured narration, captions and scene cuts.");
   if (localVoice && !supportsLocalStockVoice(api?.components?.schemas?.TaskVideoRequest?.properties)) throw new Error("Update and restart the stock renderer for offline local narration. The selected local voice will not be replaced with an online voice.");
@@ -894,7 +899,7 @@ async function completeStockJob(job: LocalGenerationJob, input: GenerationInput,
   const { format } = validatePublishingOutput(input, media, true);
   const textCheck = checkStockScript(input.topic, input.script || "", input.duration, input.scriptOrigin !== "local-model", input.autoDuration);
   const actualShots = input.storyboard?.length ? readStockShots(shots, media.duration, true) : undefined;
-  if (input.research) assertNewsStockRender(input.newsVisualPolicy, input.storyboard, actualShots || [], input.newsPaintingHashes);
+  if (input.research) assertNewsStockRender(input.newsVisualPolicy, input.storyboard, actualShots || [], input.newsPaintingHashes, input.newsMotionLayerHashes);
   const measured = input.narrationPresentation === "measured-speech-v1";
   if (measured || input.storyboard?.some(shot => shot.still)) assertMeasuredStockRender(input.storyboard, actualShots);
   const photos = actualShots?.flatMap(shot => shot.still ? [shot.still] : []) || [];
@@ -1142,11 +1147,16 @@ async function startStockJob(job: LocalGenerationJob, input: GenerationInput) {
       onWarning: warning => { prepared.newsArtNotice = warning; },
       onProgress: async stage => { await updateJob(job.id, { stage }); },
     }) : [];
+  let layeredArt: Awaited<ReturnType<typeof prepareLayeredNewsArt>> | undefined;
   if (fullPainting) {
     if (art.length !== storyboard.length || !art.length || art.some((asset, index) => asset.section !== index)) {
       throw new NewsArtworkIncompleteError("A painted scene is missing. The report and completed artwork are saved for retry.");
     }
     prepared.newsPaintingHashes = art.map(asset => asset.digest);
+    layeredArt = await prepareLayeredNewsArt({ jobId: job.id, research: prepared.research!, storyboard, variation: job.manualRetryCount,
+      onProgress: async stage => { await updateJob(job.id, { stage }); },
+    }, art);
+    prepared.newsMotionLayerHashes = layeredArt.map(asset => asset.motion.digest);
   }
   await updateJob(job.id, { progress: 12, stage: fullPainting ? "Rendering the painted scenes with timed narration" : "Submitting the script to the local stock-video renderer", requestJson: JSON.stringify(prepared) });
   let response: Response;
@@ -1187,7 +1197,8 @@ async function startStockJob(job: LocalGenerationJob, input: GenerationInput) {
       ...(measured ? stockNarrationPresentation(prepared.aspect) : {}),
       ...(prepared.research ? newsPresentation(prepared.aspect) : {}),
       ...(bed ? { phoenix_music_bed: { library: bed.library, trackId: bed.trackId, offsetSeconds: bed.offsetSeconds } } : {}),
-      ...(art.length ? { phoenix_news_art: art } : {}),
+      ...(layeredArt ? { phoenix_news_art: layeredArt, phoenix_news_layer_protocol: NEWS_LAYER_PROTOCOL }
+        : art.length ? { phoenix_news_art: art } : {}),
       }),
       signal: AbortSignal.timeout(30_000),
     });

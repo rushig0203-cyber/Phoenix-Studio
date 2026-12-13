@@ -5,7 +5,7 @@ import type { NewsResearch } from "./newsResearch";
 import { readNarratedStill, type NarratedStill } from "./openStockCatalog";
 import { NEWS_MIXED_VISUAL_POLICY, NEWS_PAINTED_VISUAL_POLICY, MAX_PAINTED_NEWS_SCENES, NEWS_VISUAL_DISCLOSURE, assertPaintedNewsPlan, isNewsPaintingHash, newsContextSearches, newsEditorialIllustration, newsIllustrationQuery, newsStockQueryIssue, newsStockVisualInstructions, readNewsIllustration, type NewsIllustration, type NewsVisualPolicy } from "./newsVisualPolicy";
 export type StockBeat = { narration: string; query: string; assetId?: number; illustration?: NewsIllustration; still?: NarratedStill };
-export type StockShot = StockBeat & { start: number; end: number; sourcePage?: string; timing: "subtitle-boundary" | "within-caption-estimate"; playbackRate?: 1; supplementalReason?: string; editorialMotion?: typeof NEWS_PAINTED_VISUAL_POLICY; paintingHash?: string };
+export type StockShot = StockBeat & { start: number; end: number; sourcePage?: string; timing: "subtitle-boundary" | "within-caption-estimate"; playbackRate?: 1; supplementalReason?: string; editorialMotion?: typeof NEWS_PAINTED_VISUAL_POLICY; paintingHash?: string; motionLayerHash?: string };
 
 /** Catch explicit subject/action swaps; this is not a semantic vision score. */
 export function stockQueryMismatch(narration: string, query: string, visualSubject?: string) {
@@ -46,8 +46,10 @@ export function readStockShots(value: unknown, duration: number, requireNativeSp
     const motion = item.editorialMotion === NEWS_PAINTED_VISUAL_POLICY && isNewsPaintingHash(item.paintingHash)
       ? { editorialMotion: NEWS_PAINTED_VISUAL_POLICY, paintingHash: item.paintingHash } as const : undefined;
     if ((item.editorialMotion !== undefined || item.paintingHash !== undefined) && (!motion || !illustration)) throw new Error("The renderer returned invalid painted motion metadata.");
+    const motionLayerHash = isNewsPaintingHash(item.motionLayerHash) ? item.motionLayerHash : undefined;
+    if (item.motionLayerHash !== undefined && (!motionLayerHash || !motion)) throw new Error("The renderer returned invalid independent motion metadata.");
     const assetId = Number.isSafeInteger(item.assetId) && item.assetId > 0 ? item.assetId as number : undefined;
-    return { narration: item.narration.slice(0, 4000), query: item.query.slice(0, 80), start: item.start, end: item.end, timing: item.timing, sourcePage, ...(assetId ? { assetId } : {}), ...(illustration ? { illustration } : {}), ...motion, ...(still ? { still } : {}), ...(item.playbackRate === 1 ? { playbackRate: 1 as const } : {}), ...(typeof item.supplementalReason === "string" ? { supplementalReason: item.supplementalReason.slice(0, 600) } : {}) };
+    return { narration: item.narration.slice(0, 4000), query: item.query.slice(0, 80), start: item.start, end: item.end, timing: item.timing, sourcePage, ...(assetId ? { assetId } : {}), ...(illustration ? { illustration } : {}), ...motion, ...(motionLayerHash ? { motionLayerHash } : {}), ...(still ? { still } : {}), ...(item.playbackRate === 1 ? { playbackRate: 1 as const } : {}), ...(typeof item.supplementalReason === "string" ? { supplementalReason: item.supplementalReason.slice(0, 600) } : {}) };
   });
   if (Math.abs(end - duration) > 0.15) throw new Error("The footage plan does not cover the finished video's duration.");
   return shots;
