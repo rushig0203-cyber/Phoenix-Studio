@@ -248,3 +248,66 @@ test('strict mode rejects an exact repeated picture and preserves a free-provide
   assert.equal(h.calls.length, 3);
   assert.equal(h.warnings.length, 0);
 });
+
+const animalResearch = { ...report, title: 'Firefighters recovered a dog from a quarry', summary: 'A dog was recovered safely.',
+  text: 'Details of how the dog was rescued are not immediately known. A photo showed the dog resting in a blanket by a truck.' };
+const recovered = beat('The dog was recovered safely. Visuals are illustrative.');
+
+test('a pictured outcome is supplied to both painter and verifier after an unreported method', async t => {
+  const seen = [];
+  const h = await harness(t, undefined, async (_settings, _sample, line, description, kind) => {
+    seen.push({ line, description, kind });
+    return { matches: true };
+  });
+  const result = await h.prepareNewsIllustrationArt({ ...h.input([recovered]), research: animalResearch, requireComplete: true });
+  assert.equal(result.length, 1);
+  assert.equal(h.calls.length, 1);
+  assert.match(h.calls[0].prompt, /Natural animal faces and bodies are allowed/);
+  assert.match(h.calls[0].prompt, /"reportedVisibleOutcome":"A photo showed the dog resting in a blanket by a truck\."/);
+  assert.match(h.calls[0].prompt, /The method is unreported/);
+  assert.match(seen[0].description, /A photo showed the dog resting in a blanket by a truck/);
+  assert.match(seen[0].description, /Verify the state of the subject after the event/);
+  assert.equal(seen[0].line, recovered.narration);
+  assert.equal(seen[0].kind, 'news');
+});
+
+test('unrelated photos and photos from a reported method do not specify an outcome', async t => {
+  const h = await harness(t);
+  const known = { ...animalResearch, text: 'The dog walked up a ramp. A photo showed the dog resting in a blanket by a truck.' };
+  const unrelated = { ...animalResearch,
+    text: 'Details of how the dog was rescued are not immediately known. A photo showed a cat resting in a blanket by a truck.' };
+  for (const news of [known, unrelated]) {
+    assert.doesNotMatch(h.newsIllustrationPrompt(news, recovered, true), /reportedVisibleOutcome/);
+  }
+  assert.doesNotMatch(h.newsIllustrationPrompt(animalResearch, beat('The dog escaped from the quarry.'), true), /reportedVisibleOutcome/);
+  assert.doesNotMatch(h.newsIllustrationPrompt(animalResearch, recovered, false), /reportedVisibleOutcome|Natural animal faces/);
+});
+
+test('an abstract job count shares the first documented work location rather than rendering text or a person', async t => {
+  const seen = [];
+  const h = await harness(t, undefined, async (_settings, _sample, line, description) => {
+    seen.push({ line, description });
+    return { matches: true };
+  });
+  const research = { ...report, text: 'The search began in her university dorm room in Beijing and continued from her childhood home in Acheng.' };
+  const opening = beat('She applied for 500 jobs. Visuals are illustrative.');
+  const result = await h.prepareNewsIllustrationArt({ ...h.input([opening]), research, requireComplete: true });
+  assert.equal(result.length, 1);
+  assert.match(h.calls[0].prompt, /"reportedActivitySetting":"The search began in her university dorm room in Beijing"/);
+  assert.match(seen[0].description, /university dorm room in Beijing/);
+  assert.match(seen[0].description, /Do not require the exact count, applicant, or readable text/);
+  assert.equal(seen[0].line, opening.narration);
+  assert.doesNotMatch(h.newsIllustrationPrompt(research, beat('Her university had several graduates.'), true), /reportedActivitySetting/);
+  assert.doesNotMatch(h.newsIllustrationPrompt(report, opening, true), /reportedActivitySetting/);
+});
+
+test('two rejected paintings fail closed and report only a bounded clean mismatch', async t => {
+  const h = await harness(t, undefined, async () => ({ matches: false, reason: 'There is a cat, not\u200e a dog.\nNo truck.' }));
+  await assert.rejects(h.prepareNewsIllustrationArt({ ...h.input([recovered]), research: animalResearch, requireComplete: true }),
+    /Visual check: There is a cat, not a dog\. No truck\./);
+  assert.equal(h.calls.length, 2);
+  assert.doesNotMatch(h.calls[0].prompt, /Visual check/);
+  const unsafe = await harness(t, undefined, async () => ({ matches: false, reason: 'Reference data: A photo showed the dog resting in a blanket.' }));
+  await assert.rejects(unsafe.prepareNewsIllustrationArt({ ...unsafe.input([recovered]), research: animalResearch, requireComplete: true }),
+    error => /still did not match/.test(error.message) && !/Visual check|Reference data/.test(error.message));
+});
