@@ -43,7 +43,14 @@ test('CRLF checkout and Git output use the same exact LF patch for reverse check
       assert.ifError(result.error);
       assert.equal(result.calls.at(-1).options.input, patch);
       assert.equal(result.writes.length, 0);
-      assert.equal(result.calls.filter(call => call.args.includes('--no-index')).length, 5);
+      assert.deepEqual(result.calls.filter(call => call.args.includes('--no-index')).map(call => call.args.at(-1)), [
+        'app/services/phoenix_storyboard.py',
+        'app/services/phoenix_layered_motion.py',
+        'app/services/phoenix_artifacts.py',
+        'app/services/phoenix_local_voice.py',
+        'test/services/test_phoenix_storyboard.py',
+        'test/services/test_phoenix_artifacts.py',
+      ]);
       assert.deepEqual(Array.from(result.calls[1].args).slice(4), ['.gitignore', 'app/controllers/v1/video.py', 'app/models/schema.py', 'app/services/task.py', 'app/services/video.py', 'config.example.toml', 'docker-compose.release.yml', 'main.py', 'test/services/test_schema.py', 'test/services/test_video.py']);
     }
   }
