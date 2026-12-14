@@ -1143,7 +1143,7 @@ async function startStockJob(job: LocalGenerationJob, input: GenerationInput) {
   delete prepared.newsArtNotice;
   const fullPainting = prepared.newsVisualPolicy === NEWS_PAINTED_VISUAL_POLICY;
   const art = renderer.paintedScenes && prepared.research && (fullPainting || prepared.newsVisualPolicy === NEWS_MIXED_VISUAL_POLICY)
-    ? await prepareNewsIllustrationArt({ jobId: job.id, research: prepared.research, storyboard, requireComplete: fullPainting, variation: job.manualRetryCount,
+    ? await prepareNewsIllustrationArt({ jobId: job.id, research: prepared.research, storyboard, requireComplete: fullPainting, layeredReference: fullPainting, variation: job.manualRetryCount,
       onWarning: warning => { prepared.newsArtNotice = warning; },
       onProgress: async stage => { await updateJob(job.id, { stage }); },
     }) : [];

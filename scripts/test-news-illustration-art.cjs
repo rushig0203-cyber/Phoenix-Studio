@@ -311,3 +311,25 @@ test('two rejected paintings fail closed and report only a bounded clean mismatc
   await assert.rejects(unsafe.prepareNewsIllustrationArt({ ...unsafe.input([recovered]), research: animalResearch, requireComplete: true }),
     error => /still did not match/.test(error.message) && !/Visual check|Reference data/.test(error.message));
 });
+
+test('abstract employment scenes share their documented visible setting', async t => {
+  const reportWithSettings = { ...report, text: 'Companies and offices where graduates hope to start their careers are changing. The work includes assembling and packaging electronics. A team set up an agency matching jobseekers with factory work. They have moved their base from a shared dorm room to a studio.' };
+  const examples = [
+    ['The economy is reducing job opportunities for graduates.', /ordinary company office/],
+    ['Technology and automation are shifting manufacturing jobs.', /electronics assembly and packaging station/],
+    ['Graduates are adapting and seeking alternative employment.', /modest job-matching studio/],
+  ];
+  for (const [line, subject] of examples) {
+    const reviewed = [];
+    const h = await harness(t, undefined, async (_settings, _sample, _line, description) => {
+      reviewed.push(description);
+      return { matches: true };
+    });
+    const input = { ...h.input([beat(line)]), research: reportWithSettings, requireComplete: true };
+    assert.equal((await h.prepareNewsIllustrationArt(input)).length, 1);
+    assert.match(h.calls[0].prompt, subject);
+    assert.match(reviewed[0], subject);
+    assert.match(reviewed[0], /human roles stay in narration/);
+    assert.doesNotMatch(h.newsIllustrationPrompt(report, beat(line), true), subject);
+  }
+});
