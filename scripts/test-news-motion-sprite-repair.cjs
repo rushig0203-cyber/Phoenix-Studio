@@ -37,13 +37,15 @@ const narration = 'A bird crosses the scene.';
 async function fixtures() {
   const plate = await sharp({ create: { ...size, channels: 3, background: '#9bafbb' } }).jpeg().toBuffer();
   const replacementPlate = await sharp({ create: { ...size, channels: 3, background: '#c3b8a9' } }).jpeg().toBuffer();
+  const footer = await sharp({ create: { ...size, height: 200, channels: 3, background: '#ffffff' } }).png().toBuffer();
+  const borderedPlate = await sharp(plate).composite([{ input: footer, left: 0, top: size.height - 200 }]).jpeg().toBuffer();
   const sprite = (color) => sharp(Buffer.from(
     '<svg width="576" height="1024" xmlns="http://www.w3.org/2000/svg">'
     + '<rect width="576" height="1024" fill="#00ff00"/>'
     + `<ellipse cx="288" cy="500" rx="135" ry="143" fill="${color}"/>`
     + '<ellipse cx="235" cy="460" rx="36" ry="60" fill="#2a507e"/>'
     + '</svg>')).png().toBuffer();
-  return { plate, replacementPlate, original: await sprite('#3d76a3'), repaired: await sprite('#4040ed') };
+  return { plate, replacementPlate, borderedPlate, original: await sprite('#3d76a3'), repaired: await sprite('#4040ed') };
 }
 
 function bind(images, options = {}) {
@@ -58,6 +60,7 @@ function bind(images, options = {}) {
         if (seed === options.generateErrorSeed) throw options.providerError;
         if (seed === 51 || seed === 54) {
           assert.equal(reference, undefined, 'a clean backdrop is generated without the subject reference');
+          if (options.borderedBackdrops?.[seed === 51 ? 0 : 1]) return images.borderedPlate;
           return seed === 51 ? images.plate : images.replacementPlate;
         }
         assert.equal(reference, images.plate, 'both sprite attempts use the same original painted reference');
@@ -156,6 +159,18 @@ test('backdrop repair and active rejection stay independent of the sprite budget
   assert.deepEqual(successful.composites[0].corner, successful.composites[1].corner);
   const blocked = bind(images, { clearBackdrops: [false, false] });
   await assert.rejects(blocked.run(), /still contains the moving subject/);
+  assert.deepEqual(blocked.calls, [51, 54]);
+  assert.equal(blocked.composites.length, 0);
+});
+
+test('a white paper footer cannot reach the composite, even when vision would approve the plate', async () => {
+  const images = await fixtures();
+  const successful = bind(images, { borderedBackdrops: [true, false] });
+  await successful.run();
+  assert.deepEqual(successful.calls, [51, 54, 52]);
+  assert.equal(successful.plates.length, 1);
+  const blocked = bind(images, { borderedBackdrops: [true, true] });
+  await assert.rejects(blocked.run(), /still has a blank white margin/);
   assert.deepEqual(blocked.calls, [51, 54]);
   assert.equal(blocked.composites.length, 0);
 });

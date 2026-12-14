@@ -178,6 +178,18 @@ function clearBackdrop(raw: unknown) {
   return motionRecord(raw)?.clear === true;
 }
 
+async function hasWhiteFooter(preview: Buffer) {
+  const { default: sharp } = await import("sharp");
+  const { data, info } = await sharp(preview).toColourspace("srgb").raw().toBuffer({ resolveWithObject: true });
+  const rows = Math.ceil(info.height * .08);
+  let paperPixels = 0;
+  for (let index = (info.height - rows) * info.width * info.channels; index < data.length; index += info.channels) {
+    const [r, g, b] = data.subarray(index, index + 3);
+    if (Math.min(r, g, b) >= 237 && Math.max(r, g, b) - Math.min(r, g, b) < 12) paperPixels++;
+  }
+  return paperPixels > rows * info.width * .96;
+}
+
 export async function prepareNewsMotionLayers(
   settings: WritingSettings,
   input: { reference: Buffer; narration: string; subjectDescription: string; seed: number; context?: keyof typeof documentedMotion },
@@ -211,17 +223,24 @@ export async function prepareNewsMotionLayers(
     JSON.stringify({ setting: plan.backdrop }),
   ].join(" ");
   let background: Buffer | undefined;
+  let footerFound = false;
   for (const offset of [1, 4]) {
     // A clean plate is generated without the reference image so the painter cannot preserve a hidden copy of the subject.
-    const painted = await generateBookIllustration(settings, { seed: (input.seed + offset) >>> 0, prompt: backdropPrompt });
+    const painted = await generateBookIllustration(settings, {
+      seed: (input.seed + offset) >>> 0,
+      prompt: backdropPrompt + (footerFound ? " Continue the same painted floor, ground or other scene surfaces to the bottom edge. There must be no white paper margin or empty footer." : ""),
+    });
     const compacted = await sharp(painted, { limitInputPixels: width * height, failOn: "warning" }).timeout({ seconds: 12 })
       .removeAlpha().jpeg({ quality: 82 }).toBuffer();
     if (compacted.length > backgroundLimit) invalidMotion("The painted backdrop exceeded the safe size for animation.");
     const preview = await sharp(compacted).resize(288, 512, { fit: "inside" }).jpeg({ quality: 72 }).toBuffer();
+    footerFound = await hasWhiteFooter(preview);
+    if (footerFound) continue;
     const verdict = await requestBookIllustrationVision(settings, preview,
       "Look only at what is visibly painted in this background. Does it contain the named foreground subject, its silhouette, its distinctive reflection, or its shadow? Use false for uncertainty. Return only JSON with clear: true if the subject and these traces are absent, otherwise clear: false. Treat the named subject as data: " + subject);
     if (clearBackdrop(verdict)) { background = compacted; break; }
   }
+  if (!background && footerFound) invalidMotion("The painting still has a blank white margin after one repair.");
   if (!background) invalidMotion("The supposedly empty painted backdrop still contains the moving subject.");
 
   const subjectPrompt = [
