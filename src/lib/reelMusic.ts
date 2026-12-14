@@ -15,7 +15,7 @@ export type ReelMusicPreference = "english-and-instrumental" | "hindi-and-instru
 type RecordingKind = "english-vocal" | "hindi-vocal" | "instrumental";
 export type RecommendedInstagramAudio = InstagramAudioTrack & { recommendation?: { rank: number; kind: RecordingKind; reason: string; discovery?: InstagramAudioDiscovery } };
 export type ReelMusicRecommendation = { preference: ReelMusicPreference; basis: "sampled-frames" | "saved-observations"; mood: ReelMusicBrief["mood"]; energy: ReelMusicBrief["energy"]; reason: string };
-type Seed = { title: string; alternateTitle?: string; artist: string; aliases?: string[]; kind: RecordingKind; moods: ReelMusicBrief["mood"][]; energy: "low" | "medium" | "high"; character: string; source: string };
+type Seed = { title: string; alternateTitle?: string; artist: string; aliases?: string[]; kind: RecordingKind; moods: ReelMusicBrief["mood"][]; energy: "low" | "medium" | "high"; character: string; source: string; explicitOnly?: true };
 
 export function reelMusicPreference(value: unknown): ReelMusicPreference | undefined {
   return value === "english-and-instrumental" || value === "hindi-and-instrumental" || value === "instrumental-only" ? value : undefined;
@@ -24,6 +24,8 @@ export function reelMusicPreference(value: unknown): ReelMusicPreference | undef
 // Verified original recordings, not a claim of Meta availability, current trends
 // or measured tempo. Mood/footage fit is editorial; never download these songs.
 export const REEL_MUSIC_SEEDS: readonly Seed[] = [
+  { title: "Take Me Home", artist: "Giulio Cercato", kind: "english-vocal", moods: ["calm", "warm", "reflective"], energy: "low", character: "dreamy English vocals", source: "https://www.youtube.com/watch?v=N6CG9pz-lmA", explicitOnly: true },
+  { title: "Summer Feeling", artist: "Giulio Cercato", kind: "english-vocal", moods: ["warm", "uplifting", "playful"], energy: "medium", character: "bright English vocals", source: "https://music.apple.com/us/song/1863697515", explicitOnly: true },
   { title: "Holocene", artist: "Bon Iver", kind: "english-vocal", moods: ["calm", "reflective"], energy: "low", character: "reflective acoustic vocals", source: "https://boniver.org/audio/bon-iver/" },
   { title: "Banana Pancakes", artist: "Jack Johnson", kind: "english-vocal", moods: ["warm", "calm", "playful"], energy: "low", character: "relaxed acoustic vocals", source: "https://jackjohnsonmusic.com/music/inbetweendreams/" },
   { title: "Take Me Home, Country Roads", artist: "John Denver", kind: "english-vocal", moods: ["warm", "uplifting", "reflective"], energy: "medium", character: "nostalgic folk vocals", source: "https://johndenver.com/tracks/take-me-home-country-roads/" },
@@ -35,6 +37,9 @@ export const REEL_MUSIC_SEEDS: readonly Seed[] = [
   { title: "Experience", artist: "Ludovico Einaudi", aliases: ["Ludovico Einaudi Daniel Hope I Virtuosi Italiani", "Ludovico Einaudi, Daniel Hope, I Virtuosi Italiani"], kind: "instrumental", moods: ["reflective", "uplifting", "energetic"], energy: "medium", character: "building cinematic instrumental", source: "https://ludovicoeinaudi.com/in-a-time-lapse/" },
   { title: "Carefree", artist: "Kevin MacLeod", kind: "instrumental", moods: ["playful", "warm", "uplifting"], energy: "medium", character: "light, bouncy ukulele instrumental", source: "https://incompetech.com/music/royalty-free/index.html?gt=&isrc=USUAN1400037" },
   { title: "Monkeys Spinning Monkeys", artist: "Kevin MacLeod", kind: "instrumental", moods: ["playful", "uplifting"], energy: "high", character: "comic flute and plucked-string instrumental", source: "https://incompetech.com/music/royalty-free/?isrc=USUAN1400011" },
+  { title: "Lamha Ye", artist: "Prateek Gandhi", kind: "hindi-vocal", moods: ["calm", "warm", "reflective"], energy: "low", character: "reflective Hindi vocals", source: "https://www.youtube.com/watch?v=ygfNZmGyxu0" },
+  { title: "Pyar Ka Kalma", artist: "Prateek Gandhi", kind: "hindi-vocal", moods: ["calm", "warm", "reflective"], energy: "low", character: "warm melodic Hindi vocals", source: "https://www.youtube.com/watch?v=TehAmx18pxg" },
+  { title: "Pyar Ka Kalma (Instrumental)", artist: "Prateek Gandhi", kind: "instrumental", moods: ["calm", "warm", "reflective"], energy: "low", character: "warm melodic instrumental", source: "https://www.youtube.com/watch?v=TehAmx18pxg", explicitOnly: true },
   { title: "Iktara", alternateTitle: "Iktara (From \"Wake Up Sid\")", artist: "Amit Trivedi, Kavita Seth & Amitabh Bhattacharya", aliases: ["Kavita Seth & Amitabh Bhattacharya"], kind: "hindi-vocal", moods: ["calm", "warm", "reflective"], energy: "low", character: "gentle acoustic Hindi vocals", source: "https://www.youtube.com/watch?v=ZlOZktsODpA" },
   { title: "O Sanam", artist: "Lucky Ali", kind: "hindi-vocal", moods: ["calm", "warm", "reflective"], energy: "low", character: "soft acoustic Hindi vocals", source: "https://www.youtube.com/watch?v=wR3r0NX1PJE" },
   { title: "Ilahi", alternateTitle: "Ilahi (From \"Yeh Jawaani Hai Deewani\")", artist: "Arijit Singh", aliases: ["Pritam & Arijit Singh"], kind: "hindi-vocal", moods: ["warm", "uplifting", "playful"], energy: "medium", character: "light traveling Hindi vocals", source: "https://tseries.com/videos/tseries/PL095CA373D64B70C0/fdubeMFwuGs?page=8" },
@@ -69,7 +74,7 @@ const energyLevel = { low: 0, medium: 1, high: 2, unknown: 1 } as const;
 function fittingSeed(seed: Seed, brief: ReelMusicBrief, preference?: ReelMusicPreference) {
   const quiet = quietVisualMusic(brief);
   const vocal = preference === "hindi-and-instrumental" ? "hindi-vocal" : "english-vocal";
-  return seed.moods.includes(brief.mood)
+  return seed.moods.includes(brief.mood) && (!seed.explicitOnly || preference !== undefined)
     && (seed.kind === "instrumental" || (seed.kind === vocal && preference !== "instrumental-only" && (!quiet || preference !== undefined)))
     && (!quiet || seed.energy === "low");
 }
@@ -115,7 +120,7 @@ export function musicCatalogQueries(brief: ReelMusicBrief, videoSeed = "", prefe
     const preferred = candidates.filter(seed => preference === "instrumental-only" || seed.kind !== "instrumental");
     const seeds = preferred.length ? preferred : candidates;
     const start = seeds.length ? rotation % seeds.length : 0;
-    const exact = [...seeds.slice(start), ...seeds.slice(0, start)].slice(0, 2).map(seed => `${seed.title} ${seed.artist}`);
+    const exact = [...seeds.slice(start), ...seeds.slice(0, start)].slice(0, 2).map(seed => `${seed.title.replace(/ \(Instrumental\)$/i, "")} ${seed.artist}`);
     return [...exact, `${moodCatalog[brief.mood].query} instrumental`];
   }
   const seed = closest[rotation % closest.length];

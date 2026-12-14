@@ -57,9 +57,19 @@ test('explicit Instagram music preferences use fitting originals and reject misl
   assert.deepEqual(rankMusicCatalog(tracks, brief(), 6, hindi).map(item => item.audio_id), ['102', '103', '106']);
   assert.deepEqual(rankMusicCatalog(tracks, brief(), 6, instrumental).map(item => item.audio_id), ['106']);
   const hindiQueries = musicCatalogQueries(brief(), 'reel-1', hindi);
-  assert.ok(hindiQueries.some(query => query.startsWith('Iktara')));
-  assert.ok(hindiQueries.some(query => query.startsWith('O Sanam')));
+  assert.ok(hindiQueries.some(query => query.startsWith('Lamha Ye')));
+  assert.ok(hindiQueries.some(query => query.startsWith('Pyar Ka Kalma')));
   assert.ok(hindiQueries.length <= REEL_MUSIC_LOOKUP_LIMIT);
+});
+
+test('verified recordings exposed by the business catalog are searched in their own language', () => {
+  const calm = brief();
+  const tracks = [track('Take Me Home', 'Giulio Cercato', '810'), track('Lamha Ye', 'Prateek Gandhi', '811'),
+    track('Pyar Ka Kalma', 'Prateek Gandhi', '812'), track('Pyar Ka Kalma (Instrumental)', 'Prateek Gandhi', '813')];
+  assert.ok(musicCatalogQueries(calm, 'reel-2', 'english-and-instrumental').includes('Take Me Home Giulio Cercato'));
+  assert.deepEqual(rankMusicCatalog(tracks, calm, 6, 'english-and-instrumental').map(item => item.audio_id), ['810', '813']);
+  assert.deepEqual(rankMusicCatalog(tracks, calm, 6, 'hindi-and-instrumental', ['811']).map(item => item.audio_id), ['812', '811', '813']);
+  assert.deepEqual(rankMusicCatalog(tracks, calm, 6, 'instrumental-only').map(item => item.audio_id), ['813']);
 });
 
 test('another suitable recording moves ahead of music used on a recent Reel', () => {
