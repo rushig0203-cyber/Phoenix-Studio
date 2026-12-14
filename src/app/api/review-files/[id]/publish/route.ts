@@ -17,7 +17,10 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     if (query.get("check") === "story") return NextResponse.json({ story: await checkInstagramStoryCapability(id, query.get("connectionRevision") || "") }, { headers });
     if (query.get("check") === "location") return NextResponse.json(await searchInstagramLocations(id, query.get("q") || "", query.get("connectionRevision") || ""), { headers });
     if (query.get("check") === "audio") return NextResponse.json(await searchInstagramAudio(id, query.get("q") || "", query.get("connectionRevision") || ""), { headers });
-    if (query.get("check") === "audio-recommendations") return NextResponse.json(await recommendInstagramAudio(id, query.get("connectionRevision") || ""), { headers });
+    if (query.get("check") === "audio-recommendations") {
+      const result = await recommendInstagramAudio(id, query.get("connectionRevision") || "", query.get("music") ?? undefined);
+      return NextResponse.json(result, { headers });
+    }
     if (query.get("check") === "posting-defaults") return NextResponse.json({ defaults: await getInstagramPostingDefaults(id, query.get("connectionRevision") || "") }, { headers });
     return NextResponse.json({ jobs: await listReviewPublishJobs(id) }, { headers });
   } catch (error) {

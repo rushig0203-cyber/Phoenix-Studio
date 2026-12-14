@@ -17,7 +17,7 @@ import { eligibleInstagramLocation, instagramLocationId, publicInstagramLocation
 import { instagramAudioId, instagramAudioConfiguration, instagramAudioCatalog, publicInstagramAudioTrack, publicInstagramAudioSelection, INSTAGRAM_AUDIO_SEARCH_LIMIT, INSTAGRAM_AUDIO_GRAPH_VERSION,
   type InstagramAudioConfiguration, type InstagramAudioSelection, type InstagramAudioSearch } from "./instagramAudio";
 import { automaticInstagramUserTags, instagramUserTags, publicInstagramUserTags, INSTAGRAM_USER_TAG_LIMIT } from "./instagramTags";
-import { musicBriefFromReview, musicCatalogQueries, rankMusicCatalog, type CatalogInstagramAudio } from "./reelMusic";
+import { musicBriefFromReview, musicCatalogQueries, rankMusicCatalog, reelMusicPreference, REEL_MUSIC_LOOKUP_LIMIT, type CatalogInstagramAudio } from "./reelMusic";
 import { postingMediaFingerprint } from "./postingEvidence";
 import {
   assertLocalChannelRequest, assertChannelPublishAccessCurrent, createChannelPublishAccessMonitor, getChannelPublishAccess,
@@ -577,9 +577,48 @@ async function matchingMusicEvidence(media: Awaited<ReturnType<typeof readyMedia
   return { identity, target: other.target, fingerprint: other.fingerprint };
 }
 
+/** Use recent confirmed choices on this account without reading other destinations or media files. */
+async function recentInstagramAudioIds(reviewId: string, accountId: string) {
+  const root = storeRoot();
+  const scope = publicationAccountScope(accountId);
+  const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1_000;
+  const currentReviewId = reviewId.toLowerCase();
+  const candidates: { destination: PublicationDestination; modified: number }[] = [];
+  let inspected = 0;
+  try {
+    for await (const entry of await fs.opendir(root)) {
+      if (++inspected > 4_000) break;
+      if (!entry.isFile()) continue;
+      const destination = publicationEntry(entry.name);
+      if (!destination || destination.platform !== "instagram" || destination.kind
+          || destination.reviewId.toLowerCase() === currentReviewId || (destination.scope && destination.scope !== scope)) continue;
+      const stat = await fs.lstat(path.join(root, entry.name)).catch(() => null);
+      if (!stat?.isFile() || stat.mtimeMs < cutoff || stat.size > JSON_LIMIT) continue;
+      candidates.push({ destination, modified: stat.mtimeMs });
+    }
+  } catch { /* Optional recommendation history does not block catalog results. */ }
+  candidates.sort((left, right) => right.modified - left.modified);
+  const ids = new Set<string>();
+  for (const { destination } of candidates.slice(0, 48)) {
+    const job = await readDestination(destination).catch(() => null);
+    if (!job || job.accountId !== accountId || !job.audio) continue;
+    const updated = Date.parse(job.updatedAt);
+    if (!Number.isFinite(updated) || updated < cutoff) continue;
+    const finished = job.status === "COMPLETE" && job.phase === "complete" && instagramAudioId(job.remoteId);
+    const inProgress = (job.status === "QUEUED" || job.status === "UPLOADING" || job.status === "PROCESSING")
+      && job.phase !== "complete" && job.phase !== "session_unknown" && job.phase !== "publish_unknown";
+    if (!finished && !inProgress) continue;
+    ids.add(job.audio.audio_id);
+    if (ids.size === 12) break;
+  }
+  return [...ids];
+}
+
 /** Reuses saved visual evidence without another model call or song download. */
-export async function recommendInstagramAudio(reviewId: string, connectionRevision: string): Promise<InstagramAudioSearch> {
+export async function recommendInstagramAudio(reviewId: string, connectionRevision: string, requestedPreference?: unknown): Promise<InstagramAudioSearch> {
   if (!validId(reviewId)) throw problem("Review video not found.", 404);
+  const preference = reelMusicPreference(requestedPreference);
+  if (requestedPreference !== undefined && !preference) throw problem("Choose English and instrumental, Hindi and instrumental, or instrumental only.");
   const revision = checkedText(connectionRevision, "Channel connection", 200);
   const media = await readyMedia(reviewId, "instagram");
   const access = await accessFor("instagram", revision);
@@ -587,16 +626,19 @@ export async function recommendInstagramAudio(reviewId: string, connectionRevisi
   const evidence = await matchingMusicEvidence(media);
   if (!evidence) return { audio: [], outcome: "missing-evidence", reason: "The finished output's visual analysis is missing or out of date. No Instagram music was selected." };
   const profile = musicBriefFromReview(media.file);
-  if (!profile) return { audio: [], outcome: "missing-evidence", reason: "There is not enough saved visual evidence to choose fitting English vocals or instrumentals. No extra model call was made." };
-  const recommendation = { preference: "english-and-instrumental" as const, basis: profile.basis, mood: profile.brief.mood, energy: profile.brief.energy, reason: profile.brief.reason };
-  const queries = musicCatalogQueries(profile.brief, reviewId);
+  if (!profile) return { audio: [], outcome: "missing-evidence", reason: "There is not enough saved visual evidence to choose fitting Instagram music." };
+  const recommendation: NonNullable<InstagramAudioSearch["recommendation"]> = {
+    preference: preference ?? "english-and-instrumental", basis: profile.basis, mood: profile.brief.mood,
+    energy: profile.brief.energy, reason: profile.brief.reason,
+  };
+  const queries = musicCatalogQueries(profile.brief, reviewId, preference);
   if (!queries.length) return { audio: [], outcome: "uncertain", recommendation, reason: "The sampled visual mood is uncertain. No unrelated Instagram track was selected." };
   const tracks: CatalogInstagramAudio[] = [];
   const catalog = { requests: 0, received: 0, inspected: 0, valid: 0, malformed: 0, eligible: 0, truncated: false };
   try {
     // At most three sequential metadata reads. Rank the bounded trending catalog
     // as well as an exact fitting recording and mood search; never infer vocal language from a title.
-    for (const query of queries) {
+    for (const query of queries.slice(0, REEL_MUSIC_LOOKUP_LIMIT)) {
       await readyMedia(reviewId, "instagram", media.fingerprint, media.target);
       const url = new URL(`${AUDIO_GRAPH}/ig_audio`);
       url.searchParams.set("audio_type", "music"); url.searchParams.set("user_id", access.accountId);
@@ -607,16 +649,19 @@ export async function recommendInstagramAudio(reviewId: string, connectionRevisi
       catalog.valid += result.tracks.length; catalog.malformed += result.malformed; catalog.truncated ||= result.truncated;
       tracks.push(...result.tracks.map((track, position) => ({ ...track, discovery: { source: query ? "keyword-search" as const : "meta-trending" as const, fetchedAt, position } })));
     }
+    const recentAudioIds = tracks.length ? await recentInstagramAudioIds(reviewId, access.accountId) : [];
     await assertCurrent(access);
     const latest = await readyMedia(reviewId, "instagram", media.fingerprint, media.target);
     await readyMedia(reviewId, "instagram", evidence.fingerprint, evidence.target);
     if (latest.file.quality.postingAnalysis?.fingerprint !== evidence.identity || JSON.stringify(musicBriefFromReview(latest.file)) !== JSON.stringify(profile)) throw problem("This video's analysis changed during music lookup. Check its latest recommendations before choosing a track.", 409);
-    const audio = rankMusicCatalog(tracks, profile.brief, INSTAGRAM_AUDIO_SEARCH_LIMIT);
+    const audio = rankMusicCatalog(tracks, profile.brief, INSTAGRAM_AUDIO_SEARCH_LIMIT, preference, recentAudioIds);
     catalog.eligible = audio.length;
     const outcome = audio.length ? "matched" : !catalog.valid && catalog.malformed ? "malformed-catalog" : !catalog.received ? "empty-catalog" : "no-preferred-match";
+    const style = preference === "instrumental-only" ? "instrumentals"
+      : preference === "hindi-and-instrumental" ? "Hindi vocals or instrumentals" : "English vocals or instrumentals";
     const reason = outcome === "malformed-catalog" ? "Meta returned unreadable music metadata. No Instagram track could be selected."
       : outcome === "empty-catalog" ? "Meta returned an empty music catalog for this account and the relevant searches."
-        : "Meta returned music, but no inspected track had verified English vocals or an instrumental label with a style fitting this video's mood.";
+        : `Meta returned music, but no inspected track matched the preference for ${style} and this video's mood.`;
     return { audio, recommendation, outcome, catalog, ...(!audio.length ? { reason } : {}) };
   } catch (error) {
     // A rate/permission/output change discards partial results. No retry, paid

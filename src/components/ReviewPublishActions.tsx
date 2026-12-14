@@ -9,7 +9,7 @@ import { captionHashtags, INSTAGRAM_HASHTAG_LIMIT, youtubePostingTextIssue, YOUT
 import { instagramStoryIdeas } from "@/lib/instagramStoryIdeas";
 import { instagramLocationSuggestions } from "@/lib/instagramLocationSuggestions";
 import { instagramAudioId, instagramAudioPreviewUrl, publicInstagramAudioDiscovery } from "@/lib/instagramAudio";
-import type { RecommendedInstagramAudio, ReelMusicRecommendation } from "@/lib/reelMusic";
+import type { RecommendedInstagramAudio, ReelMusicPreference, ReelMusicRecommendation } from "@/lib/reelMusic";
 import { automaticInstagramUserTags } from "@/lib/instagramTags";
 import { openRumbleUpload, rumbleDashboardLink, rumbleUploadLink } from "@/lib/rumbleWindow";
 import StudioActivity from "./StudioActivity";
@@ -25,21 +25,35 @@ const matchedSoundtrack = (file: ReviewFile): boolean => file.quality.audio === 
   && (file.quality.musicRecording.timing === "onset-v1" || file.quality.musicRecording.style === "quiet-instrumental" || file.editedFrom));
 const footageMusic = (file: ReviewFile): boolean => ((file.source?.kind && file.source.kind !== "upload") || Boolean(file.quality.visualSources?.length))
   && ["natural-audio-preserved", "local-music-replaced", "no-audio", "needs-review"].includes(file.quality.audio) && !matchedSoundtrack(file);
+const eligibleInstagramMusic = (file: ReviewFile): boolean => !file.quality.research && file.quality.subtitles?.decision !== "speech"
+  && !file.artifacts?.narration && (footageMusic(file) || matchedSoundtrack(file));
+const musicOptions = [
+  { value: "english-and-instrumental", label: "English + instrumental" },
+  { value: "hindi-and-instrumental", label: "Hindi + instrumental" },
+  { value: "instrumental-only", label: "Instrumental only" },
+] as const satisfies ReadonlyArray<{ value: ReelMusicPreference; label: string }>;
+const musicKindLabels = { "english-vocal": "English vocals", "hindi-vocal": "Hindi vocals", instrumental: "Instrumental" } as const;
+type ReelMusicChoice = ReelMusicPreference | "saved";
+const musicPreference = (value: unknown): ReelMusicPreference | undefined => musicOptions.find(option => option.value === value)?.value;
+const musicLookupKey = (revision: string, preference: ReelMusicPreference) => JSON.stringify([revision, preference]);
 const musicText = (value: unknown, limit = 200): value is string => typeof value === "string" && value.length <= limit
   && Boolean(value.trim()) && !/[\u0000-\u001f\u007f]/.test(value);
-function publicMusicRecommendation(value: unknown): ReelMusicRecommendation | null {
+function publicMusicRecommendation(value: unknown, preference: ReelMusicPreference): ReelMusicRecommendation | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const summary = value as Partial<ReelMusicRecommendation>;
-  if (summary.preference !== "english-and-instrumental" || !["sampled-frames", "saved-observations"].includes(summary.basis || "")
+  if (summary.preference !== preference || !["sampled-frames", "saved-observations"].includes(summary.basis || "")
       || !["calm", "warm", "reflective", "uplifting", "energetic", "playful", "uncertain"].includes(summary.mood || "")
       || !["low", "medium", "high", "unknown"].includes(summary.energy || "") || !musicText(summary.reason)) return null;
   return { preference: summary.preference, basis: summary.basis!, mood: summary.mood!, energy: summary.energy!, reason: summary.reason.trim() };
 }
-function publicTrackRecommendation(value: unknown): RecommendedInstagramAudio["recommendation"] {
+function publicTrackRecommendation(value: unknown, preference: ReelMusicPreference): RecommendedInstagramAudio["recommendation"] {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const recommendation = value as NonNullable<RecommendedInstagramAudio["recommendation"]>;
+  const kind = recommendation.kind;
+  const fitsPreference = kind === "instrumental" || (kind === "english-vocal" && preference === "english-and-instrumental")
+    || (kind === "hindi-vocal" && preference === "hindi-and-instrumental");
   if (!Number.isInteger(recommendation.rank) || recommendation.rank < 1 || recommendation.rank > 6
-      || !["english-vocal", "instrumental"].includes(recommendation.kind) || !musicText(recommendation.reason)) return undefined;
+      || !fitsPreference || !musicText(recommendation.reason)) return undefined;
   const discovery = publicInstagramAudioDiscovery(recommendation.discovery);
   return { rank: recommendation.rank, kind: recommendation.kind, reason: recommendation.reason.trim(), ...(discovery ? { discovery } : {}) };
 }
@@ -320,13 +334,21 @@ function ReviewPublishPlatformPanel({ file, request, visible, jobs, readJobs, on
   const [captionEdited, setCaptionEdited] = useState(false);
   const [privacy, setPrivacy] = useState<"private" | "unlisted" | "public">("public");
   const [madeForKids, setMadeForKids] = useState(file.audience.startsWith("kids"));
-  const videoRevision = JSON.stringify([file.id, file.status, file.trashedAt, file.updatedAt, file.outputs]);
+  const canChooseMusic = eligibleInstagramMusic(file);
+  const savedAudioAvailable = ["natural-audio-preserved", "local-music-replaced"].includes(file.quality.audio);
+  const [musicSelection, setMusicSelection] = useState<{ reviewId: string; choice: ReelMusicChoice; version: number } | null>(null);
+  const musicChoiceVersion = useRef(0);
+  const savedChoice = musicSelection?.reviewId === file.id ? musicSelection.choice : undefined;
+  const musicChoice: ReelMusicChoice = savedChoice && (savedChoice !== "saved" || savedAudioAvailable)
+    ? savedChoice : matchedSoundtrack(file) ? "saved" : "english-and-instrumental";
+  const wantsInstagramMusic = canChooseMusic && musicChoice !== "saved";
+  const videoRevision = JSON.stringify([file.id, file.status, file.trashedAt, file.updatedAt, file.outputs, canChooseMusic, file.quality.audio]);
   const latestVideoRevision = useRef(videoRevision);
   const [confirmedRevision, setConfirmedRevision] = useState("");
   useEffect(() => {
     latestVideoRevision.current = videoRevision; setConfirmedRevision("");
     audioEpoch.current++; audioRequest.current?.abort();
-    setAudioBusy(false); setSelectedAudio(null); setAudioCheckedRevision("");
+    setAudioBusy(false); setAudioRecommendation(null); setSelectedAudio(null); setAudioCheckedKey(""); setAudioError("");
   }, [videoRevision]);
   const confirmed = confirmedRevision === videoRevision;
   function setConfirmed(value: boolean) { setConfirmedRevision(value ? videoRevision : ""); }
@@ -345,7 +367,7 @@ function ReviewPublishPlatformPanel({ file, request, visible, jobs, readJobs, on
   const locationEpoch = useRef(0);
   const [audioRecommendation, setAudioRecommendation] = useState<ReelMusicRecommendation | null>(null);
   const [selectedAudio, setSelectedAudio] = useState<RecommendedInstagramAudio | null>(null);
-  const [audioCheckedRevision, setAudioCheckedRevision] = useState("");
+  const [audioCheckedKey, setAudioCheckedKey] = useState("");
   const [audioBusy, setAudioBusy] = useState(false);
   const [audioError, setAudioError] = useState("");
   const audioRequest = useRef<AbortController | null>(null);
@@ -365,7 +387,7 @@ function ReviewPublishPlatformPanel({ file, request, visible, jobs, readJobs, on
     setViewEpoch(version);
     controller.current?.abort();
     changeLocationQuery(""); resetAudio();
-    const preferInstagramMusic = next === "instagram" && mode === "reel" && footageMusic(file);
+    const requestedMusic = next === "instagram" && mode === "reel" && canChooseMusic ? musicPreference(musicChoice) : undefined;
     const abort = new AbortController(); controller.current = abort;
     setPlatform(next); setInstagramMode(next === "instagram" ? mode : "reel"); setConfirmed(false); setPostingDefaultsBusy(false); setLoading(true); setError(""); setNotice(""); setSetupChecked(false);
     setCaptionEdited(false);
@@ -401,7 +423,7 @@ function ReviewPublishPlatformPanel({ file, request, visible, jobs, readJobs, on
         // music and saved posting defaults still need final posting approval.
         await Promise.all([
           loadPostingDefaults(destination, version, abort),
-          preferInstagramMusic ? loadAudio(destination, version) : Promise.resolve(),
+          requestedMusic ? loadAudio(destination, version, requestedMusic) : Promise.resolve(),
           loadStoryCapability(destination, version, abort),
         ]);
       }
@@ -475,46 +497,54 @@ function ReviewPublishPlatformPanel({ file, request, visible, jobs, readJobs, on
   }
   function resetAudio() {
     audioEpoch.current++; audioRequest.current?.abort();
-    setAudioRecommendation(null); setSelectedAudio(null); setAudioCheckedRevision(""); setAudioError(""); setAudioBusy(false); setConfirmed(false);
+    setAudioRecommendation(null); setSelectedAudio(null); setAudioCheckedKey(""); setAudioError(""); setAudioBusy(false); setConfirmed(false);
   }
-  async function loadAudio(destination: ChannelStatus, version: number) {
+  function changeMusic(value: string) {
+    const choice = value === "saved" && savedAudioAvailable ? value : musicPreference(value);
+    if (!choice || choice === musicChoice || inFlight.current || !canChooseMusic || !publishReady || !channel || storyOnly || existing) return;
+    setMusicSelection({ reviewId: file.id, choice, version: ++musicChoiceVersion.current });
+    if (choice === "saved") resetAudio();
+    else void loadAudio(channel, epoch.current, choice);
+  }
+  async function loadAudio(destination: ChannelStatus, version: number, preference: ReelMusicPreference) {
     if (!destination.publishReady || !destination.connectionRevision || epoch.current !== version) return;
     const serial = ++audioEpoch.current;
     const checkedRevision = videoRevision;
+    const checkedKey = musicLookupKey(checkedRevision, preference);
     audioRequest.current?.abort();
     const abort = new AbortController(); audioRequest.current = abort;
-    setAudioBusy(true); setAudioCheckedRevision(""); setAudioRecommendation(null); setSelectedAudio(null); setAudioError(""); setConfirmed(false);
+    setAudioBusy(true); setAudioCheckedKey(""); setAudioRecommendation(null); setSelectedAudio(null); setAudioError(""); setConfirmed(false);
     try {
-      const response = await fetch(`${endpoint}?check=audio-recommendations&connectionRevision=${encodeURIComponent(destination.connectionRevision)}`, {
+      const response = await fetch(`${endpoint}?check=audio-recommendations&connectionRevision=${encodeURIComponent(destination.connectionRevision)}&music=${encodeURIComponent(preference)}`, {
         cache: "no-store", signal: AbortSignal.any([abort.signal, AbortSignal.timeout(45000)]),
       });
       const payload: unknown = await response.json();
       const data = payload && typeof payload === "object" && !Array.isArray(payload) ? payload as Record<string, unknown> : {};
       if (!response.ok) throw new Error(musicText(data.error) ? data.error : "Instagram audio is unavailable for this account.");
       if (epoch.current === version && audioEpoch.current === serial && latestVideoRevision.current === checkedRevision && !abort.signal.aborted) {
-        const summary = publicMusicRecommendation(data.recommendation);
+        const summary = publicMusicRecommendation(data.recommendation, preference);
         const seen = new Set<string>();
         const tracks = (Array.isArray(data.audio) ? data.audio.slice(0, 6) : []).flatMap((value: unknown) => {
           if (!value || typeof value !== "object" || Array.isArray(value)) return [];
           const track = value as { audio_id?: unknown; title?: unknown; display_artist?: unknown; preview_url?: unknown; recommendation?: unknown };
           if (!instagramAudioId(track?.audio_id) || typeof track.title !== "string" || !track.title.trim() || track.title.length > 200
               || typeof track.display_artist !== "string" || track.display_artist.length > 200 || /[\u0000-\u001f\u007f]/.test(`${track.title}${track.display_artist}`)) return [];
-          const recommendation = publicTrackRecommendation(track.recommendation);
+          const recommendation = publicTrackRecommendation(track.recommendation, preference);
           if (!summary || !recommendation || seen.has(track.audio_id)) return [];
           seen.add(track.audio_id);
           const preview = instagramAudioPreviewUrl(track.preview_url);
           return [{ audio_id: track.audio_id, title: track.title.trim(), display_artist: track.display_artist.trim(), ...(preview ? { preview_url: preview } : {}), ...(recommendation ? { recommendation } : {}) }];
         });
         setAudioRecommendation(summary);
-        const reason = musicText(data.reason) ? data.reason : "No eligible Instagram music matched this video's evidence and your English/instrumental preference.";
+        const reason = musicText(data.reason) ? data.reason : "No eligible Instagram track matched this video and the selected music preference.";
         const recommended = [...tracks].sort((left, right) => (left.recommendation?.rank || 99) - (right.recommendation?.rank || 99))[0];
-        setSelectedAudio(recommended || null); setAudioCheckedRevision(checkedRevision); setConfirmed(false);
+        setSelectedAudio(recommended || null); setAudioCheckedKey(checkedKey); setConfirmed(false);
         setAudioError(recommended ? "" : reason);
       }
     } catch (cause) {
       if (epoch.current === version && audioEpoch.current === serial && latestVideoRevision.current === checkedRevision && !abort.signal.aborted) {
         const reason = cause instanceof Error ? cause.message : "Could not check Instagram audio. No track is selected.";
-        setSelectedAudio(null); setAudioCheckedRevision(checkedRevision); setAudioError(reason); setConfirmed(false);
+        setSelectedAudio(null); setAudioCheckedKey(checkedKey); setAudioError(reason); setConfirmed(false);
       }
     } finally { if (epoch.current === version && audioEpoch.current === serial) setAudioBusy(false); }
   }
@@ -529,7 +559,7 @@ function ReviewPublishPlatformPanel({ file, request, visible, jobs, readJobs, on
   async function submit(job?: ReviewPublishJob, revise = false, makeStandalone = false) {
     const createStory = platform === "instagram" && instagramMode === "story" && (!job || makeStandalone);
     const finalPost = !job || revise;
-    if (!platform || inFlight.current || (!finalPost && !confirmed) || epoch.current !== viewEpoch || latestVideoRevision.current !== videoRevision || !setupChecked || (!createStory && platform === "instagram" && (locationBusy || audioBusy || (!job && (postingDefaultsBusy || !instagramAudioReady))))) return;
+    if (!platform || inFlight.current || (!finalPost && !confirmed) || epoch.current !== viewEpoch || latestVideoRevision.current !== videoRevision || !setupChecked || (!createStory && platform === "instagram" && (locationBusy || audioBusy || (!job && (postingDefaultsBusy || !instagramAudioReady || musicChoiceVersion.current !== (musicSelection?.version ?? 0)))))) return;
     if (createStory && storyCapability?.ready !== true) return;
     if (makeStandalone && (!createStory || !job?.canMakeStandalone)) return;
     if ((!job || revise || makeStandalone) && (!channel?.publishReady || !channel.connectionRevision || !postingDownload(file, platform))) {
@@ -551,7 +581,7 @@ function ReviewPublishPlatformPanel({ file, request, visible, jobs, readJobs, on
           connectionRevision: channel?.connectionRevision, confirm: true,
           ...(platform === "instagram" ? { companionStory: addStory, ...(selectedLocation ? { location: { id: selectedLocation.id } } : {}),
             automaticTags: true,
-            ...(selectedAudio ? { audio: { audio_id: selectedAudio.audio_id, audio_volume: 100, video_volume: 1 } } : {}) } : {}),
+            ...(wantsInstagramMusic && audioChecked && selectedAudio ? { audio: { audio_id: selectedAudio.audio_id, audio_volume: 100, video_volume: 1 } } : {}) } : {}),
         }),
       });
       const data = await response.json();
@@ -612,8 +642,10 @@ function ReviewPublishPlatformPanel({ file, request, visible, jobs, readJobs, on
   const youtubeTextIssue = platform === "youtube" ? youtubePostingTextIssue(title.trim(), caption.trim()) : undefined;
   const publishReady = setupChecked && channel?.publishReady && Boolean(channel.connectionRevision);
   const locationSuggestions = instagramLocationSuggestions(file);
-  const savedAudioAvailable = ["natural-audio-preserved", "local-music-replaced"].includes(file.quality.audio);
-  const instagramAudioReady = !footageMusic(file) || (audioCheckedRevision === videoRevision && Boolean(selectedAudio || savedAudioAvailable));
+  const audioChecked = musicChoice !== "saved" && audioCheckedKey === musicLookupKey(videoRevision, musicChoice);
+  const musicKind = selectedAudio?.recommendation?.kind;
+  const instagramAudioReady = wantsInstagramMusic ? audioChecked && Boolean(selectedAudio || savedAudioAvailable)
+    : canChooseMusic || !footageMusic(file) || savedAudioAvailable;
   const automaticTags = automaticInstagramUserTags(file, channel?.name);
   const savedPostingText = platform ? reviewPostingText(file, platform) : "";
   useEffect(() => {
@@ -695,7 +727,7 @@ function ReviewPublishPlatformPanel({ file, request, visible, jobs, readJobs, on
             {!file.quality.postCopy?.trim() && !captionEdited && <p role="status">No analyzed caption is saved yet. Add your own text in Posting details if needed.</p>}
             {platform === "instagram" && <>
               <p>Public · Location: {selectedLocation?.name || "none"} · Tags: {automaticTags.length ? automaticTags.map(username => `@${username}`).join(", ") : "none"} · {addStory ? "Reel + matching Story" : "Reel only"}</p>
-              {audioBusy ? <StudioActivity label="Choosing music…" /> : <p>{selectedAudio ? `Music: ${selectedAudio.title}${selectedAudio.display_artist ? ` · ${selectedAudio.display_artist}` : ""}` : "Audio: saved video soundtrack"}</p>}
+              {audioBusy ? <StudioActivity label="Choosing music…" /> : <p>{selectedAudio && audioChecked ? `Music: ${selectedAudio.title}${selectedAudio.display_artist ? ` · ${selectedAudio.display_artist}` : ""}${musicKind ? ` · ${musicKindLabels[musicKind]}` : ""}` : instagramAudioReady ? "Audio: saved video soundtrack" : "Audio: awaiting a usable track"}</p>}
               {postingDefaultsBusy && <StudioActivity label="Checking saved posting choices…" />}
               {postingDefaultsReason && <p role="status">{postingDefaultsReason}</p>}
               {!audioBusy && !instagramAudioReady && <p role="alert">Music is not ready for this video. Open Posting details or check status.</p>}
@@ -744,9 +776,17 @@ function ReviewPublishPlatformPanel({ file, request, visible, jobs, readJobs, on
             <button type="button" className={button} disabled={busy || postingDefaultsBusy || locationBusy || !publishReady} onClick={() => void rememberPostingChoices()}>{savingPostingDefaults ? <StudioActivity label="Remembering posting choices…" /> : "Remember posting location"}</button>
           </details>}
           {platform === "instagram" && <section aria-label="Automatic Reel music" className="space-y-1 rounded-lg bg-[#f7faef] px-3 py-2 text-xs" aria-live="polite">
-            {footageMusic(file) ? audioBusy ? <p role="status">Choosing Instagram music for this video…</p>
+            {canChooseMusic && <label className="flex flex-wrap items-center gap-2 font-semibold">
+              Reel music
+              <select className="rounded-lg border border-[#bdc7a5] bg-card px-2 py-1 text-xs font-normal" value={musicChoice}
+                disabled={busy || !publishReady || !output} onChange={event => changeMusic(event.target.value)}>
+                {savedAudioAvailable && <option value="saved">Saved soundtrack</option>}
+                {musicOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+              </select>
+            </label>}
+            {wantsInstagramMusic ? audioBusy ? <p role="status">Choosing Instagram music for this video…</p>
               : selectedAudio ? <>
-                <p><span className="font-semibold">Instagram music:</span> {selectedAudio.title}{selectedAudio.display_artist ? ` · ${selectedAudio.display_artist}` : ""}</p>
+                <p><span className="font-semibold">Instagram music:</span> {selectedAudio.title}{selectedAudio.display_artist ? ` · ${selectedAudio.display_artist}` : ""}{musicKind ? ` · ${musicKindLabels[musicKind]}` : ""}</p>
                 <details><summary className="cursor-pointer">Music choice details</summary>
                   <p>{selectedAudio.recommendation?.reason || audioRecommendation?.reason}</p>
                   <p>{selectedAudio.recommendation?.discovery?.source === "meta-trending"
@@ -754,13 +794,13 @@ function ReviewPublishPlatformPanel({ file, request, visible, jobs, readJobs, on
                     : "Mood recommendation; current trending status is not verified."}</p>
                   <p>Based on sampled visual evidence, not listening or beat analysis. Instagram adds this track when the Reel is published; the local preview/download and matching Story keep the saved MP4 audio.</p>
                 </details>
-              </> : audioCheckedRevision === videoRevision ? <>
+              </> : audioChecked ? <>
                 <p>{audioError}</p>
                 {savedAudioAvailable ? <p>Keeping the saved video audio; no Instagram track will be added.</p>
                   : <p role="alert">This video has no verified usable saved audio. Publishing is paused until suitable Instagram music is available. Check status to check availability again.</p>}
               </> : <p role="status">Instagram music has not been checked for this version. Check status before approving.</p>
               : matchedSoundtrack(file) ? <p>Using the finished reel&apos;s {file.quality.musicRecording?.style === "quiet-instrumental" ? "quiet instrumental" : file.quality.musicRecording?.timing === "onset-v1" ? "matched instrumental" : "edited instrumental"}{file.quality.musicRecording?.title ? ` · ${file.quality.musicRecording.title}` : ""}. The preview, Instagram Reel and matching Story keep this same soundtrack.</p>
-                : <p>Keeping the finished video&apos;s narration or song; no replacement Instagram track is needed.</p>}
+                : instagramAudioReady ? <p>Using the saved video soundtrack.</p> : <p role="status">A usable saved soundtrack could not be verified.</p>}
           </section>}
           </details>
         </form>}

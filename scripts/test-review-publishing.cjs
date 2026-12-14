@@ -2100,6 +2100,53 @@ test('peaceful music recommendations reuse current visual evidence, bound Meta l
   assert.equal(scheduled.length, 0); assert.deepEqual(await publishing.listReviewPublishJobs(id), []);
   assert.deepEqual(await files.getReviewFile(id), file, 'Read-only recommendations never replace caption or create a job');
 });
+
+test('Hindi music recommendations rotate only the connected account’s recent confirmed selections', async () => {
+  const { id } = await musicFixture();
+  const tracks = [
+    audioTrack({ audio_id: '961793001', title: 'O Sanam', display_artist: 'Lucky Ali' }),
+    audioTrack({ audio_id: '961793002', title: 'Iktara', display_artist: 'Kavita Seth & Amitabh Bhattacharya' }),
+  ];
+  const queries = installMusicCatalog(() => Response.json({ audio: tracks }));
+  const url = `http://localhost:3000/api/review-files/${id}/publish?check=audio-recommendations&connectionRevision=fixture-revision`;
+  const choose = (music) => route.GET(new Request(`${url}&music=${music}`), context(id));
+  const invalid = await choose('french');
+  assert.equal(invalid.status, 400);
+  assert.equal(queries.length, 0);
+
+  function seedHistory(track, accountId, { reviewId = crypto.randomUUID(), scoped = false, updatedAt = new Date().toISOString(), status = 'COMPLETE' } = {}) {
+    const scope = scoped ? crypto.createHash('sha256').update(accountId).digest('hex').slice(0, 32) : undefined;
+    const root = process.env.PHOENIX_PUBLISH_STORAGE;
+    fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(path.join(root, `${reviewId}-instagram${scope ? '-acct-' + scope : ''}.json`), JSON.stringify({
+      version: 1, id: crypto.randomUUID(), reviewId, platform: 'instagram', accountId, scope, status,
+      phase: status === 'COMPLETE' ? 'complete' : 'created', renderTarget: 'instagram', fingerprint: { size: 100 },
+      totalBytes: 100, remoteId: status === 'COMPLETE' ? '23456789' : undefined, updatedAt,
+      instagramGraphVersion: 'v22.0',
+      audio: { audio_id: track.audio_id, title: track.title, display_artist: track.display_artist, audio_volume: 20, video_volume: 100 },
+    }));
+  }
+
+  seedHistory(tracks[0], '987654321098765');
+  seedHistory(tracks[0], instagramAccount, { status: 'FAILED' });
+  seedHistory(tracks[0], instagramAccount, { updatedAt: new Date(Date.now() - 40 * 24 * 60 * 60 * 1_000).toISOString() });
+  const response = await choose('hindi-and-instrumental');
+  assert.equal(response.status, 200);
+  const initial = await response.json();
+  assert.equal(initial.recommendation.preference, 'hindi-and-instrumental');
+  assert.deepEqual(initial.audio.map(track => track.audio_id), tracks.map(track => track.audio_id));
+  assert.ok(initial.audio.every(track => track.recommendation.kind === 'hindi-vocal'));
+  assert.ok(queries.length <= 3);
+
+  seedHistory(tracks[1], instagramAccount, { reviewId: id });
+  seedHistory(tracks[0], instagramAccount, { scoped: true });
+  queries.length = 0;
+  const rotated = await (await choose('hindi-and-instrumental')).json();
+  assert.deepEqual(rotated.audio.map(track => track.audio_id), [tracks[1].audio_id, tracks[0].audio_id]);
+  assert.ok(queries.length <= 3);
+  assert.equal(scheduled.length, 0);
+});
+
 test('legacy dual exports reuse YouTube analysis only after proving the Instagram MP4 is byte-identical', async () => {
   const { id, file } = await musicFixture({ dual: true }); const queries = installMusicCatalog();
   const result = await publishing.recommendInstagramAudio(id, 'fixture-revision'); assert.equal(result.audio.length, 1); assert.equal(result.audio[0].audio_id,'92002'); assert.equal(queries.length, 3);

@@ -11,9 +11,15 @@ export const reelMusicBriefSchema = z.object({
 });
 export type ReelMusicBrief = z.infer<typeof reelMusicBriefSchema>;
 export type CatalogInstagramAudio = InstagramAudioTrack & { discovery?: InstagramAudioDiscovery };
-export type RecommendedInstagramAudio = InstagramAudioTrack & { recommendation?: { rank: number; kind: "english-vocal" | "instrumental"; reason: string; discovery?: InstagramAudioDiscovery } };
-export type ReelMusicRecommendation = { preference: "english-and-instrumental"; basis: "sampled-frames" | "saved-observations"; mood: ReelMusicBrief["mood"]; energy: ReelMusicBrief["energy"]; reason: string };
-type Seed = { title: string; artist: string; aliases?: string[]; kind: "english-vocal" | "instrumental"; moods: ReelMusicBrief["mood"][]; energy: "low" | "medium" | "high"; character: string; source: string };
+export type ReelMusicPreference = "english-and-instrumental" | "hindi-and-instrumental" | "instrumental-only";
+type RecordingKind = "english-vocal" | "hindi-vocal" | "instrumental";
+export type RecommendedInstagramAudio = InstagramAudioTrack & { recommendation?: { rank: number; kind: RecordingKind; reason: string; discovery?: InstagramAudioDiscovery } };
+export type ReelMusicRecommendation = { preference: ReelMusicPreference; basis: "sampled-frames" | "saved-observations"; mood: ReelMusicBrief["mood"]; energy: ReelMusicBrief["energy"]; reason: string };
+type Seed = { title: string; alternateTitle?: string; artist: string; aliases?: string[]; kind: RecordingKind; moods: ReelMusicBrief["mood"][]; energy: "low" | "medium" | "high"; character: string; source: string };
+
+export function reelMusicPreference(value: unknown): ReelMusicPreference | undefined {
+  return value === "english-and-instrumental" || value === "hindi-and-instrumental" || value === "instrumental-only" ? value : undefined;
+}
 
 // Verified original recordings, not a claim of Meta availability, current trends
 // or measured tempo. Mood/footage fit is editorial; never download these songs.
@@ -29,6 +35,10 @@ export const REEL_MUSIC_SEEDS: readonly Seed[] = [
   { title: "Experience", artist: "Ludovico Einaudi", aliases: ["Ludovico Einaudi Daniel Hope I Virtuosi Italiani", "Ludovico Einaudi, Daniel Hope, I Virtuosi Italiani"], kind: "instrumental", moods: ["reflective", "uplifting", "energetic"], energy: "medium", character: "building cinematic instrumental", source: "https://ludovicoeinaudi.com/in-a-time-lapse/" },
   { title: "Carefree", artist: "Kevin MacLeod", kind: "instrumental", moods: ["playful", "warm", "uplifting"], energy: "medium", character: "light, bouncy ukulele instrumental", source: "https://incompetech.com/music/royalty-free/index.html?gt=&isrc=USUAN1400037" },
   { title: "Monkeys Spinning Monkeys", artist: "Kevin MacLeod", kind: "instrumental", moods: ["playful", "uplifting"], energy: "high", character: "comic flute and plucked-string instrumental", source: "https://incompetech.com/music/royalty-free/?isrc=USUAN1400011" },
+  { title: "Iktara", alternateTitle: "Iktara (From \"Wake Up Sid\")", artist: "Amit Trivedi, Kavita Seth & Amitabh Bhattacharya", aliases: ["Kavita Seth & Amitabh Bhattacharya"], kind: "hindi-vocal", moods: ["calm", "warm", "reflective"], energy: "low", character: "gentle acoustic Hindi vocals", source: "https://www.youtube.com/watch?v=ZlOZktsODpA" },
+  { title: "O Sanam", artist: "Lucky Ali", kind: "hindi-vocal", moods: ["calm", "warm", "reflective"], energy: "low", character: "soft acoustic Hindi vocals", source: "https://www.youtube.com/watch?v=wR3r0NX1PJE" },
+  { title: "Ilahi", alternateTitle: "Ilahi (From \"Yeh Jawaani Hai Deewani\")", artist: "Arijit Singh", aliases: ["Pritam & Arijit Singh"], kind: "hindi-vocal", moods: ["warm", "uplifting", "playful"], energy: "medium", character: "light traveling Hindi vocals", source: "https://tseries.com/videos/tseries/PL095CA373D64B70C0/fdubeMFwuGs?page=8" },
+  { title: "Badtameez Dil", alternateTitle: "Badtameez Dil (From \"Yeh Jawaani Hai Deewani\")", artist: "Benny Dayal & Shefali Alvares", aliases: ["Benny Dayal"], kind: "hindi-vocal", moods: ["energetic", "playful"], energy: "high", character: "lively big-band Hindi vocals", source: "https://www.tseries.com/videos/tseries/PL9bw4S5ePsEE6Mtelp3MHiXYLtrmu-TvF/fVkRKY2PhTQ" },
 ];
 export const REEL_MUSIC_LOOKUP_LIMIT = 3;
 const normalized = (text: string) => text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
@@ -43,7 +53,8 @@ function artistCredits(artist: string) {
 export function musicSeedMatches(track: InstagramAudioTrack, seed: Seed) {
   // A Latin/English-looking title does not establish vocal language. Accept
   // only the verified original title/artist, not covers, remixes or extra acts.
-  return originalTitle(track.title) === normalized(seed.title)
+  const title = originalTitle(track.title);
+  return (title === normalized(seed.title) || (seed.alternateTitle !== undefined && title === normalized(seed.alternateTitle)))
     && [seed.artist, ...(seed.aliases || [])].some(artist => normalized(track.display_artist) === normalized(artist)
       || (artist.includes(",") && artistCredits(track.display_artist) === artistCredits(artist)));
 }
@@ -55,18 +66,29 @@ export function quietVisualMusic(brief: ReelMusicBrief) {
 
 const energyLevel = { low: 0, medium: 1, high: 2, unknown: 1 } as const;
 
-export function musicSeedsFor(brief: ReelMusicBrief) {
+function fittingSeed(seed: Seed, brief: ReelMusicBrief, preference?: ReelMusicPreference) {
+  const quiet = quietVisualMusic(brief);
+  const vocal = preference === "hindi-and-instrumental" ? "hindi-vocal" : "english-vocal";
+  return seed.moods.includes(brief.mood)
+    && (seed.kind === "instrumental" || (seed.kind === vocal && preference !== "instrumental-only" && (!quiet || preference !== undefined)))
+    && (!quiet || seed.energy === "low");
+}
+
+export function musicSeedsFor(brief: ReelMusicBrief, preference?: ReelMusicPreference) {
   if (brief.mood === "uncertain") return [];
   const quiet = quietVisualMusic(brief);
   const energy = quiet ? 0 : energyLevel[brief.energy];
-  const candidates = REEL_MUSIC_SEEDS.filter(seed => seed.moods.includes(brief.mood) && (!quiet || seed.kind === "instrumental" && seed.energy === "low"))
+  const candidates = REEL_MUSIC_SEEDS.filter(seed => fittingSeed(seed, brief, preference))
     .map((seed, index) => ({ seed, index, score: Math.abs(energyLevel[seed.energy] - energy) }))
     .sort((a, b) => a.score - b.score || a.index - b.index);
   const chosen = candidates.slice(0, REEL_MUSIC_LOOKUP_LIMIT).map(item => item.seed);
-  for (const kind of (quiet ? ["instrumental"] : ["english-vocal", "instrumental"]) as Array<Seed["kind"]>) {
-    if (chosen.some(seed => seed.kind === kind)) continue;
-    const alternative = candidates.find(item => item.seed.kind === kind)?.seed;
-    if (alternative) chosen[chosen.length - 1] = alternative;
+  if (chosen.length && !chosen.some(seed => seed.kind === "instrumental")) {
+    const instrumental = candidates.find(item => item.seed.kind === "instrumental");
+    if (instrumental) chosen[chosen.length - 1] = instrumental.seed;
+  }
+  if (chosen.length && !chosen.some(seed => seed.kind !== "instrumental")) {
+    const vocal = candidates.find(item => item.seed.kind !== "instrumental");
+    if (vocal) chosen[chosen.length - 1] = vocal.seed;
   }
   return chosen;
 }
@@ -81,14 +103,21 @@ const moodCatalog = {
 } as const;
 
 /** Meta documents a blank query as trending; keyword matches alone establish no trend. */
-export function musicCatalogQueries(brief: ReelMusicBrief, videoSeed = ""): string[] {
+export function musicCatalogQueries(brief: ReelMusicBrief, videoSeed = "", preference?: ReelMusicPreference): string[] {
   if (brief.mood === "uncertain") return [];
   const quiet = quietVisualMusic(brief);
   const energy = quiet ? 0 : energyLevel[brief.energy];
-  const candidates = musicSeedsFor(brief);
+  const candidates = musicSeedsFor(brief, preference);
   const distance = (seed: Seed) => Math.abs(energyLevel[seed.energy] - energy);
   const closest = candidates.filter(seed => distance(seed) === Math.min(...candidates.map(distance)));
   const rotation = [...videoSeed.slice(0, 100)].reduce((hash, letter) => (hash * 31 + letter.charCodeAt(0)) >>> 0, 0);
+  if (preference) {
+    const preferred = candidates.filter(seed => preference === "instrumental-only" || seed.kind !== "instrumental");
+    const seeds = preferred.length ? preferred : candidates;
+    const start = seeds.length ? rotation % seeds.length : 0;
+    const exact = [...seeds.slice(start), ...seeds.slice(0, start)].slice(0, 2).map(seed => `${seed.title} ${seed.artist}`);
+    return [...exact, `${moodCatalog[brief.mood].query} instrumental`];
+  }
   const seed = closest[rotation % closest.length];
   if (quiet) {
     return [seed ? `${seed.title} ${seed.artist}` : "gentle piano instrumental", `${moodCatalog[brief.mood].query} instrumental`, "gentle piano instrumental"]
@@ -99,11 +128,16 @@ export function musicCatalogQueries(brief: ReelMusicBrief, videoSeed = ""): stri
 }
 
 /** Prefer known recordings or explicit catalog labels; titles in English alone prove no vocal language. */
-export function rankMusicCatalog(tracks: readonly CatalogInstagramAudio[], brief: ReelMusicBrief, limit = 6): RecommendedInstagramAudio[] {
+export function rankMusicCatalog(tracks: readonly CatalogInstagramAudio[], brief: ReelMusicBrief, limit = 6, preference?: ReelMusicPreference, recentAudioIds: readonly string[] = []): RecommendedInstagramAudio[] {
   if (brief.mood === "uncertain") return [];
   const quiet = quietVisualMusic(brief);
   const energy = quiet ? 0 : energyLevel[brief.energy];
-  const candidates = new Map<string, { track: InstagramAudioTrack; kind: "english-vocal" | "instrumental"; score: number; reason: string; order: number }>();
+  const candidates = new Map<string, { track: InstagramAudioTrack; kind: RecordingKind; score: number; reason: string; order: number }>();
+  const recent = recentAudioIds.slice(0, 12);
+  const useAge = (id: string) => {
+    const position = recent.indexOf(id);
+    return position === -1 ? recent.length : position;
+  };
   const discoveries = new Map<string, InstagramAudioDiscovery>();
   for (const [order, track] of tracks.entries()) {
     const discovery = publicInstagramAudioDiscovery(track.discovery), previousDiscovery = discoveries.get(track.audio_id);
@@ -111,10 +145,9 @@ export function rankMusicCatalog(tracks: readonly CatalogInstagramAudio[], brief
       discoveries.set(track.audio_id, discovery);
     }
     const original = REEL_MUSIC_SEEDS.find(seed => musicSeedMatches(track, seed));
-    let kind: "english-vocal" | "instrumental", score: number, reason: string;
+    let kind: RecordingKind, score: number, reason: string;
     if (original) {
-      if (!original.moods.includes(brief.mood)) continue;
-      if (quiet && (original.kind !== "instrumental" || original.energy !== "low")) continue;
+      if (!fittingSeed(original, brief, preference)) continue;
       const energyGap = Math.abs(energyLevel[original.energy] - energy);
       if (brief.energy !== "unknown" && energyGap > 1) continue;
       kind = original.kind;
@@ -145,7 +178,9 @@ export function rankMusicCatalog(tracks: readonly CatalogInstagramAudio[], brief
     if (!previous || previous.score < score) candidates.set(track.audio_id, { track, kind, score, reason, order: previous?.order ?? order });
   }
   return [...candidates.values()].map(candidate => ({ ...candidate, discovery: discoveries.get(candidate.track.audio_id) }))
-    .sort((left, right) => right.score - left.score || Number(right.discovery?.source === "meta-trending") - Number(left.discovery?.source === "meta-trending")
+    .sort((left, right) => Number(preference !== undefined && left.kind === "instrumental") - Number(preference !== undefined && right.kind === "instrumental")
+    || useAge(right.track.audio_id) - useAge(left.track.audio_id)
+    || right.score - left.score || Number(right.discovery?.source === "meta-trending") - Number(left.discovery?.source === "meta-trending")
     || (left.discovery?.position ?? left.order) - (right.discovery?.position ?? right.order) || normalized(left.track.title).localeCompare(normalized(right.track.title))
     || left.track.audio_id.localeCompare(right.track.audio_id)).slice(0, Math.min(6, Math.max(0, limit))).map((candidate, index) => ({
       audio_id: candidate.track.audio_id, title: candidate.track.title, display_artist: candidate.track.display_artist,
@@ -156,7 +191,7 @@ export function rankMusicCatalog(tracks: readonly CatalogInstagramAudio[], brief
 
 /** Uses actual saved frame observations, never a topic/title/hashtag template. */
 export function musicBriefFromReview(file: ReviewFile): { brief: ReelMusicBrief; basis: ReelMusicRecommendation["basis"] } | null {
-  if (file.quality.research || file.quality.subtitles?.decision === "speech"
+  if (file.quality.research || file.quality.subtitles?.decision === "speech" || file.artifacts?.narration
     || ["local-narration", "local-narration-music", "supplied-song"].includes(file.quality.audio)) return null;
   const analysis = file.quality.postingAnalysis;
   if (analysis?.status !== "COMPLETE" || !Array.isArray(analysis.observations) || !analysis.observations.length) return null;

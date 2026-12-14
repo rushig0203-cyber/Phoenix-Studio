@@ -2,7 +2,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const path=require('node:path');
 require('ts-node').register({project:path.join(__dirname,'../tsconfig.json'),transpileOnly:true,compilerOptions:{module:'commonjs',moduleResolution:'node'}});
-const {REEL_MUSIC_SEEDS,REEL_MUSIC_LOOKUP_LIMIT,reelMusicBriefSchema,musicSeedMatches,musicSeedsFor,musicCatalogQueries,rankMusicCatalog,musicBriefFromReview}=require('../src/lib/reelMusic');
+const {REEL_MUSIC_SEEDS,REEL_MUSIC_LOOKUP_LIMIT,reelMusicBriefSchema,reelMusicPreference,musicSeedMatches,musicSeedsFor,musicCatalogQueries,rankMusicCatalog,musicBriefFromReview}=require('../src/lib/reelMusic');
 const {postingMediaFingerprint,VISION_MODEL}=require('../src/lib/postingEvidence');
 
 const brief=(mood='calm',energy='low',extra={})=>({version:1,mood,energy,reason:'Soft light and trees suggest a restrained visual mood.',evidenceFrames:[1],...extra});
@@ -42,6 +42,31 @@ test('peaceful discovery prioritizes quiet instrumentals while lively visuals ca
   assert.deepEqual(musicCatalogQueries(brief(),'1'),queries,'A quiet brief does not widen to vocals merely for variety');
   assert.deepEqual(musicCatalogQueries(brief('calm','medium')),queries,'Medium visual energy should not override a calm mood');
   assert.deepEqual(musicCatalogQueries(brief('calm','high')),queries,'Contradictory energy should not choose energetic audio for a calm scene');
+});
+
+test('explicit Instagram music preferences use fitting originals and reject mislabeled language or mixes', () => {
+  const english = reelMusicPreference('english-and-instrumental');
+  const hindi = reelMusicPreference('hindi-and-instrumental');
+  const instrumental = reelMusicPreference('instrumental-only');
+  assert.equal(reelMusicPreference('auto'), undefined);
+  const tracks = [track('Holocene', 'Bon Iver', '101'), track('O Sanam', 'Lucky Ali', '102'),
+    track('Iktara (From "Wake Up Sid")', 'Amit Trivedi, Kavita Seth & Amitabh Bhattacharya', '103'),
+    track('Iktara - Lofi Flip', 'Kavita Seth & Amitabh Bhattacharya', '104'),
+    track('O Sanam', 'An unrelated cover artist', '105'), track('saman', 'Ólafur Arnalds', '106')];
+  assert.deepEqual(rankMusicCatalog(tracks, brief(), 6, english).map(item => item.audio_id), ['101', '106']);
+  assert.deepEqual(rankMusicCatalog(tracks, brief(), 6, hindi).map(item => item.audio_id), ['102', '103', '106']);
+  assert.deepEqual(rankMusicCatalog(tracks, brief(), 6, instrumental).map(item => item.audio_id), ['106']);
+  const hindiQueries = musicCatalogQueries(brief(), 'reel-1', hindi);
+  assert.ok(hindiQueries.some(query => query.startsWith('Iktara')));
+  assert.ok(hindiQueries.some(query => query.startsWith('O Sanam')));
+  assert.ok(hindiQueries.length <= REEL_MUSIC_LOOKUP_LIMIT);
+});
+
+test('another suitable recording moves ahead of music used on a recent Reel', () => {
+  const tracks = [track('O Sanam', 'Lucky Ali', '201'), track('Iktara', 'Kavita Seth & Amitabh Bhattacharya', '202')];
+  const preference = 'hindi-and-instrumental';
+  assert.deepEqual(rankMusicCatalog(tracks, brief(), 6, preference, ['201']).map(item => item.audio_id), ['202', '201']);
+  assert.deepEqual(rankMusicCatalog(tracks, brief(), 6, preference, ['202', '201']).map(item => item.audio_id), ['201', '202']);
 });
 
 test('therapy and sleep utilities do not become a reel soundtrack merely from calm instrumental labels',()=>{

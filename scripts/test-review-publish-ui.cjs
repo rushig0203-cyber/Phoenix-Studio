@@ -1688,7 +1688,7 @@ test('automatic music presents one eligible track with fixed volumes only after 
   t.after(() => h.unmount()); h.choose('Post to Instagram'); await h.flush();
   const panel = automaticMusicPanel(h); assert.ok(panel); assertNoManualMusicControls(h);
   assert.match(text(panel), /Calm track/); assert.match(text(panel), /Fixture artist/);
-  assert.equal(h.requests.filter(request => request.url === h.endpoint + '?check=audio-recommendations&connectionRevision=revision-instagram').length, 1);
+  assert.equal(h.requests.filter(request => request.url === h.endpoint + '?check=audio-recommendations&connectionRevision=revision-instagram&music=english-and-instrumental').length, 1);
   assert.equal(h.requests.some(request => request.url.includes('?check=audio&q=')), false);
   assert.equal(h.confirmation(), undefined); assert.equal(h.posts.length, 0);
   h.submit(); await h.flush();
@@ -1740,6 +1740,90 @@ test('automatic music blocks Post during lookup and final Post uses the settled 
   assert.equal(h.confirmation(), undefined); assert.equal(h.posts.length, 0);
   h.submit(); await h.flush();
   assert.deepEqual(saved.audio, { audio_id: '587784541076604', audio_volume: 100, video_volume: 1 }); assert.equal(h.posts.length, 1);
+});
+
+test('changing the Reel music language aborts a stale lookup and retains the new preference on status refresh', async t => {
+  const pendingHindi = deferred();
+  const h = uiHarness({ file: footageFile('no-audio'), read(request) {
+    if (!request.url.includes('?check=audio-recommendations')) return;
+    const preference = new URL(request.url, 'http://localhost:3000').searchParams.get('music');
+    if (preference === 'hindi-and-instrumental') return pendingHindi.promise;
+    if (preference === 'instrumental-only') return response({ audio: [
+      audioResult({ title: 'Ineligible Hindi vocals', recommendation: { rank: 1, kind: 'hindi-vocal', reason: 'Vocal track.' } }),
+      audioResult({ audio_id: '123', title: 'Chosen instrumental', recommendation: { rank: 2, kind: 'instrumental', reason: 'Instrumental fits the Reel.' } }),
+    ], recommendation: recommendationResult({ preference }) });
+    return response({ audio: [audioResult({ title: 'Old English choice' })], recommendation: recommendationResult() });
+  }, post(request) {
+    assert.equal(JSON.parse(request.body).audio.audio_id, '123');
+    return response({ job: job({ platform: 'instagram' }) });
+  } });
+  t.after(() => h.unmount());
+  h.choose('Post to Instagram'); await h.flush();
+  const oldForm = h.form();
+  assert.equal(h.control('Reel music', 'select').props.value, 'english-and-instrumental');
+  assert.doesNotMatch(text(h.control('Reel music', 'select')), /Saved soundtrack/);
+  h.change(h.control('Reel music', 'select'), 'hindi-and-instrumental'); await h.flush();
+  assert.equal(h.button('Post to Instagram').props.disabled, true);
+  assert.doesNotMatch(h.text, /Old English choice/);
+  h.submit(oldForm);
+  const first = h.requests.find(request => request.url.includes('music=hindi-and-instrumental'));
+  assert.ok(first);
+  h.change(h.control('Reel music', 'select'), 'instrumental-only'); await h.flush();
+  assert.equal(first.signal.aborted, true);
+  pendingHindi.resolve(response({ audio: [audioResult({ title: 'Late Hindi choice', recommendation: { rank: 1, kind: 'hindi-vocal', reason: 'Hindi fits.' } })], recommendation: recommendationResult({ preference: 'hindi-and-instrumental' }) }));
+  await h.flush();
+  assert.match(h.text, /Chosen instrumental/);
+  assert.doesNotMatch(h.text, /Late Hindi choice|Ineligible Hindi vocals/);
+  assert.equal(h.posts.length, 0);
+  h.click('Check status'); await h.flush();
+  assert.equal(h.control('Reel music', 'select').props.value, 'instrumental-only');
+  assert.equal(h.requests.filter(request => request.url.includes('music=instrumental-only')).length, 2);
+  h.submit(); await h.flush();
+  assert.equal(h.posts.length, 1);
+});
+
+test('a matched soundtrack is selected by default and remains usable after cancelling an explicit language lookup', async t => {
+  const file = footageFile();
+  file.quality.musicRecording = { trackId: 'old-saga', title: 'Old Saga', timing: 'onset-v1' };
+  const waiting = deferred();
+  const h = uiHarness({ file, read(request) {
+    if (request.url.includes('?check=audio-recommendations')) return waiting.promise;
+  }, post(request) {
+    assert.equal(JSON.parse(request.body).audio, undefined);
+    return response({ job: job({ platform: 'instagram' }) });
+  } });
+  t.after(() => h.unmount());
+  h.choose('Post to Instagram'); await h.flush();
+  assert.equal(h.control('Reel music', 'select').props.value, 'saved');
+  assert.equal(h.requests.some(request => request.url.includes('?check=audio')), false);
+  h.change(h.control('Reel music', 'select'), 'hindi-and-instrumental'); await h.flush();
+  const request = h.requests.find(item => item.url.includes('music=hindi-and-instrumental'));
+  assert.ok(request);
+  assert.equal(h.button('Post to Instagram').props.disabled, true);
+  h.change(h.control('Reel music', 'select'), 'saved'); await h.flush();
+  assert.equal(request.signal.aborted, true);
+  waiting.resolve(response({ audio: [audioResult({ title: 'Ignored recommendation' })], recommendation: recommendationResult({ preference: 'hindi-and-instrumental' }) }));
+  await h.flush();
+  assert.doesNotMatch(h.text, /Ignored recommendation/);
+  assert.match(h.text, /matched instrumental · Old Saga/);
+  h.submit(); await h.flush();
+  assert.equal(h.posts.length, 1);
+});
+
+test('detected speech keeps the finished audio even when saved metadata describes a matched soundtrack', async t => {
+  const file = footageFile();
+  file.quality.musicRecording = { trackId: 'old-saga', title: 'Old Saga', timing: 'onset-v1' };
+  file.quality.subtitles = { decision: 'speech', reason: 'Spoken narration.' };
+  const h = uiHarness({ file, post(request) {
+    assert.equal(JSON.parse(request.body).audio, undefined);
+    return response({ job: job({ platform: 'instagram' }) });
+  } });
+  t.after(() => h.unmount());
+  h.choose('Post to Instagram'); await h.flush();
+  assert.equal(h.control('Reel music', 'select'), undefined);
+  assert.equal(h.requests.some(request => request.url.includes('?check=audio')), false);
+  h.submit(); await h.flush();
+  assert.equal(h.posts.length, 1);
 });
 
 test('automatic music selects the lowest validated recommendation rank rather than catalog order', async t => {
