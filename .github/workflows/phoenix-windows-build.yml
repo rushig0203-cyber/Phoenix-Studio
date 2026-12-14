@@ -230,6 +230,7 @@ jobs:
           scripts/test-news-presentation.cjs
           scripts/test-news-visuals.cjs
           scripts/test-news-illustrations.cjs
+          scripts/test-news-motion-sprite-repair.cjs
           scripts/test-service-health.cjs
           scripts/test-stock-editorial.cjs
           scripts/test-stock-playback.cjs
