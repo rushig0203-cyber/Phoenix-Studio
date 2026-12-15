@@ -19,6 +19,7 @@ import { writeOriginalSong } from "./songWriting";
 import { planCreativeBrief, creativeBriefInstructions, type CreativeBrief, type CreativeBriefAttempt } from "./creativeBrief";
 import { kidsVoicePlan, parseSpeechTiming, measuredKidsCaptionCues, regroupKidsPhraseCues, kidsSpeechPerformance, mergeBriefKidsCaptions } from "./kidsSpeechTiming";
 import { synthesizeVoiceStudio, voiceStudioCues } from "./voiceStudio";
+import { stockRecordingFile, stockRecordingMetadata, type StockRecordingCredit, type StockRecordingSelection } from "./stockMusicLibrary";
 import { checkKidsStory, kidsStorySchema, structuredKidsStory, type KidsStoryAttempt, type KidsStoryIssue } from "./kidsStoryQuality";
 import { inferPublishingFormat, publishingProfile, type PublishingFormat } from "./publishingFormats";
 import {
@@ -36,6 +37,7 @@ export type KidsRenderInput = {
   sceneNarration?: string[];
   bookScenes?: BookScene[];
   bookStoryId?: string;
+  bookMusicBed?: StockRecordingSelection;
   songMode?: "recording" | "local-ace" | "hosted-ace";
   songStyle?: string;
   songAudioId?: string;
@@ -68,9 +70,10 @@ export type KidsRenderResult = {
   width: number;
   height: number;
   format: "9:16" | "16:9";
-  visualMode: "pixabay-animation" | "procedural-cartoon" | "book-illustrations";
+  visualMode: "pixabay-animation" | "procedural-cartoon" | "book-illustrations" | "book-action";
   visualSources: PixabayAnimationCredit[];
   managerGuidance: CreativeGuidance;
+  musicRecording?: { file: string; credit: StockRecordingCredit };
 };
 
 type Progress = (percent: number, stage: string) => Promise<unknown>;
@@ -772,7 +775,7 @@ export function kidsNarrationTiming(input: Pick<KidsRenderInput, "duration" | "a
 }
 
 /** Uses the recording unchanged in time; story correction is deliberately small. */
-export function kidsAudioFilter(narrationSeconds: number, targetSeconds: number, song: boolean, withMusic = true) {
+export function kidsAudioFilter(narrationSeconds: number, targetSeconds: number, song: boolean, withMusic = true, bookOpeningSeconds?: number) {
   if (!Number.isFinite(narrationSeconds) || narrationSeconds <= 0 || !Number.isFinite(targetSeconds) || targetSeconds <= 0) {
     throw new Error("Audio timing needs valid measured audio and target durations.");
   }
@@ -783,8 +786,11 @@ export function kidsAudioFilter(narrationSeconds: number, targetSeconds: number,
   const tempo = narrationSeconds === targetSeconds ? "" : `${boundedNarrationTempo(narrationSeconds, targetSeconds)},`;
   const speech = `[1:a]${tempo}apad,atrim=duration=${targetSeconds},asetpts=N/SR/TB,loudnorm=I=-15:LRA=7:TP=-1.5`;
   if (!withMusic) return `${speech},apad,atrim=duration=${targetSeconds}[a]`;
+  const bookOpening = bookOpeningSeconds === undefined ? 0 : clamp(bookOpeningSeconds, 0, 1.2);
+  const lead = bookOpening >= .35 ? `volume='1+0.65*max(0,1-t/${bookOpening.toFixed(3)})':eval=frame,` : "";
+  const musicLoudness = bookOpeningSeconds === undefined ? -29 : -31;
   return `${speech},apad[n];` +
-    `[2:a]atrim=duration=${targetSeconds},asetpts=N/SR/TB,loudnorm=I=-29:LRA=10:TP=-2,apad[m];` +
+    `[2:a]atrim=duration=${targetSeconds},asetpts=N/SR/TB,loudnorm=I=${musicLoudness}:LRA=10:TP=-2,${lead}apad[m];` +
     // Bundled FFmpeg can discard a short loudnorm branch when amix observes its
     // EOF during buffered-sample flushing. Post-normalization padding keeps both
     // branches alive; the explicit mixed trim bounds their lifetime and output.
@@ -940,9 +946,6 @@ export async function renderKidsVideo(
   const narrationSeconds = await mediaDuration(narration);
   const timing = kidsNarrationTiming(input, narrationSeconds);
   const targetSeconds = timing.targetSeconds;
-  // Fail before drawing frames if speech cannot fit naturally. Never spend a
-  // full render hiding an extreme tempo correction or a cut-off ending.
-  const audioFilter = kidsAudioFilter(narrationSeconds, targetSeconds, song, !bookScenes);
   // Engine word onsets and visemes share the recording's audio clock. Imported
   // songs retain explicit estimated timing; no claim of forced alignment is made.
   const speechTiming = song ? null : parseSpeechTiming(await fs.readFile(speechTimingPath, "utf8").then(JSON.parse).catch(() => null));
@@ -960,6 +963,8 @@ export async function renderKidsVideo(
   const cues = bookScenes && measuredScenes
     ? measuredScenes.flatMap(scene => mergeBriefKidsCaptions(spokenCues.filter(cue => cue.start >= scene.start - .000001 && cue.start < scene.end - .000001)))
     : mergeBriefKidsCaptions(spokenCues);
+  const bookBed = bookScenes ? input.bookMusicBed : undefined;
+  const audioFilter = kidsAudioFilter(narrationSeconds, targetSeconds, song, !bookScenes || Boolean(bookBed), bookBed ? cues[0].start : undefined);
   const visualCues = sceneNarration?.length ? measuredScenes || kidsCaptionCues(sceneNarration, targetSeconds) : spokenCues;
   const visualSceneTiming = (sceneNarration?.length ? measuredScenes : measuredCues)
     ? studioVoice ? "voicestudio-phrase-boundaries" : "speech-engine-word-onsets" : "estimated-word-weighted";
@@ -999,6 +1004,18 @@ export async function renderKidsVideo(
     bookVisuals = await prepareBookPictures({
       directory, scenes: bookScenes, bookStoryId: input.bookStoryId, cues: measuredScenes!, phraseCues: cues, duration: targetSeconds, width, height, fps: outputFps,
       onStage: stage => onProgress(38, stage),
+      async encodeActionShot(clip, video, frames) {
+        const seconds = await mediaDuration(clip);
+        if (!Number.isFinite(seconds) || seconds < 1 || seconds > 6) throw new BookIllustrationQualityError("The saved animated shot has an invalid duration.");
+        const slot = frames / outputFps;
+        const stretch = Math.min(1.35, slot / seconds);
+        const padding = Math.max(0, Math.ceil((slot - seconds * stretch) * outputFps));
+        const filter = `setpts=${stretch.toFixed(6)}*(PTS-STARTPTS),fps=${outputFps},scale=${width}:${height}:force_original_aspect_ratio=increase:flags=bicubic,crop=${width}:${height},setsar=1,tpad=stop_mode=clone:stop=${2 + padding}`;
+        await run(ffmpeg, ["-hide_banner", "-loglevel", "error", "-y", ...FFMPEG_FILTER_RESOURCE_ARGS, "-threads", "1",
+          "-i", clip, "-vf", filter, "-frames:v", String(frames), "-an", "-c:v", "libx264",
+          "-preset", "veryfast", "-crf", "19", ...FFMPEG_ENCODER_RESOURCE_ARGS, "-pix_fmt", "yuv420p", "-video_track_timescale", "24000", video],
+        { cwd: directory, timeoutMs: 90_000 });
+      },
       async encodeShot(image, video, frames, motion, detail) {
         const progress = "on/" + Math.max(1, frames - 1);
         const zoom = detail ? "1.24-.05*" + progress : motion === "push" ? "1.035+.095*"+progress : motion === "pull" ? "1.13-.095*"+progress : "1.10";
@@ -1033,10 +1050,26 @@ export async function renderKidsVideo(
   await fs.writeFile(path.join(directory, "captions.srt"), makeSrt(cues), "utf8");
   await fs.writeFile(path.join(directory, "captions.ass"), makeKidsCaptionAss(cues, width, height, !!bookScenes), "utf8");
   await fs.writeFile(path.join(directory, "captions.json"), JSON.stringify(cues, null, 2), "utf8");
-  if (!bookScenes) await fs.writeFile(
-    path.join(directory, "music.wav"),
-    melodyWav(targetSeconds, song, input.topic)
-  );
+  let musicRecording: KidsRenderResult["musicRecording"];
+  if (bookBed) {
+    const { credit } = stockRecordingMetadata(bookBed);
+    if (credit.style !== "quiet-instrumental") throw new BookIllustrationQualityError("Book narration needs a verified quiet instrumental recording.");
+    const source = await stockRecordingFile(bookBed);
+    const file = path.join(directory, "book-music.flac");
+    const fadeOut = Math.min(1.2, targetSeconds / 4);
+    await onProgress(57, `Preparing the quiet licensed instrumental · ${credit.title}`);
+    await run(ffmpeg, [
+      "-y", "-hide_banner", "-loglevel", "error", ...FFMPEG_FILTER_RESOURCE_ARGS,
+      "-threads", "1", "-stream_loop", "-1", "-ss", String(bookBed.offsetSeconds), "-i", source,
+      "-t", String(targetSeconds), "-vn", "-ar", "48000", "-ac", "2",
+      "-af", `afade=t=in:d=0.25,afade=t=out:st=${targetSeconds - fadeOut}:d=${fadeOut}`,
+      "-c:a", "flac", "-threads", "1", file,
+    ], { cwd: directory, timeoutMs: 90_000 });
+    if (Math.abs(await mediaDuration(file) - targetSeconds) > .06) throw new BookIllustrationQualityError("The licensed book soundtrack did not cover the complete narration.");
+    musicRecording = { file, credit };
+  } else if (!bookScenes) {
+    await fs.writeFile(path.join(directory, "music.wav"), melodyWav(targetSeconds, song, input.topic));
+  }
 
   await onProgress(58, bookScenes ? "Encoding book scenes with narration" : `Animating ${animationBackground ? "licensed backgrounds and original characters" : "original scenes"}, mixing clear audio, and burning captions`);
   // The ASS geometry places subtitles inside the safe margins for this layout.
@@ -1053,7 +1086,7 @@ export async function renderKidsVideo(
       "-hide_banner", "-loglevel", "warning", ...FFMPEG_FILTER_RESOURCE_ARGS,
       "-nostats", "-progress", "pipe:1",
       "-y", "-threads", "1", "-f", "concat", "-safe", "0", "-i", "scenes.txt",
-      "-i", "narration.wav", ...(!bookScenes ? ["-i", "music.wav"] : []),
+      "-i", "narration.wav", ...(musicRecording ? ["-i", musicRecording.file] : !bookScenes ? ["-i", "music.wav"] : []),
     ];
     if (animationBackground) ffmpegArgs.push("-stream_loop", "-1", "-i", animationBackground.file);
     ffmpegArgs.push(
@@ -1117,7 +1150,7 @@ export async function renderKidsVideo(
     : "original 2D animation with moving limbs, expressions, and caption-matched action props";
   const timingNote = studioVoice ? "Caption starts use measured VoiceStudio phrase boundaries." : measuredCues ? "Caption starts use measured speech-engine word events." : "Caption timings are word-weighted estimates, not measured word alignment.";
   const reason = bookVisuals
-    ? `${textCheck.reason} ${bookVisuals.shots} shots using ${bookVisuals.illustrations} checked illustrations with local narration. ${timingNote} Review the adaptation and visuals before posting.`
+    ? `${textCheck.reason} ${bookVisuals.acted ? `${bookVisuals.shots} animated action shots cut to the narration.` : `${bookVisuals.shots} shots using ${bookVisuals.illustrations} checked illustrations with local narration.`} ${timingNote} Review the adaptation and visuals before posting.`
     : `${textCheck.reason} Render: ${visualDescription}, ${finalDuration.toFixed(1)}-second ${rendered.video.codec_name}/${rendered.audio.codec_name} MP4. ${song ? generatedSong ? "Uses generated audio at its original pitch and speed. " : "Uses supplied audio at its original pitch and speed. " : ""}${timingNote} ${performanceFrames ? "Cast mouths follow the recorded speech visemes." : "Measured mouth events were unavailable."} Needs your visual and listening review.`;
   return {
     file: output,
@@ -1131,8 +1164,9 @@ export async function renderKidsVideo(
     width,
     height,
     format,
-    visualMode: bookScenes ? "book-illustrations" : animationBackground ? "pixabay-animation" : "procedural-cartoon",
+    visualMode: bookVisuals?.acted ? "book-action" : bookScenes ? "book-illustrations" : animationBackground ? "pixabay-animation" : "procedural-cartoon",
     visualSources: animationBackground?.credits || [],
     managerGuidance,
+    musicRecording,
   };
 }

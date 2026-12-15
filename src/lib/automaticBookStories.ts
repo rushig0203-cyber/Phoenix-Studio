@@ -7,6 +7,8 @@ export type AutomaticBookStory = {
   sourceUrl: string;
   /** Trusted bundled basenames under public/book-story-art, in scene order. */
   artwork: string[];
+  /** Authored moving shots of the story action, in the same order as narration. */
+  motionClips?: string[];
 };
 
 // Original retellings of traditional Aesop fables. Illustrations were generated
@@ -66,10 +68,23 @@ const stories: AutomaticBookStory[] = [{
       motion: "pull"
     }
   ]
+}, {
+  id: "lion-mouse-animated",
+  title: "The Lion and the Mouse",
+  sourceUrl: "https://read.gov/aesop/007",
+  artwork: ["lion-mouse-3.jpg", "lion-mouse-1.jpg", "lion-mouse-2.jpg", "lion-mouse-4.jpg", "lion-mouse-5.jpg"],
+  motionClips: ["lion-lunge.mp4", "mouse-scurries.mp4", "lion-lifts-paw.mp4", "mouse-breaks-rope.mp4", "lion-bows.mp4"],
+  scenes: [
+    { title: "The net tightens", narration: "The lion lunged, and the ropes pulled tight.", visualPrompt: "A tawny lion in a rope net lunges and plants his paw as the ropes tighten." },
+    { title: "Earlier beneath the tree", narration: "Days earlier, a mouse had dashed past that same enormous paw.", visualPrompt: "The little mouse runs through the grass past the paws of the sleeping lion." },
+    { title: "A small kindness", narration: "The lion lifted his paw. He let the mouse go, and the mouse promised to return.", visualPrompt: "The lion lifts one paw over the tiny mouse, then lowers it as he lets the mouse leave." },
+    { title: "Teeth against rope", narration: "The mouse came back and gnawed until a rope snapped.", visualPrompt: "The small mouse bites at the rope, and its frayed ends pull apart." },
+    { title: "A bow of thanks", narration: "Free of the net, the lion bowed to his tiny rescuer.", visualPrompt: "The freed lion bends his head toward the tiny mouse above the loose net." },
+  ]
 }];
 
 function copy(story: AutomaticBookStory): AutomaticBookStory {
-  return { ...story, artwork: [...story.artwork], scenes: story.scenes.map(scene => ({ ...scene })) };
+  return { ...story, artwork: [...story.artwork], motionClips: story.motionClips && [...story.motionClips], scenes: story.scenes.map(scene => ({ ...scene })) };
 }
 
 export function automaticBookStory(id: string): AutomaticBookStory | undefined {
@@ -81,6 +96,7 @@ export function automaticBookStory(id: string): AutomaticBookStory | undefined {
 export function pickAutomaticBookStory(usedIds: string[]): AutomaticBookStory {
   const counts = new Map<string, number>();
   for (const id of usedIds) counts.set(id, (counts.get(id) || 0) + 1);
-  const story = stories.reduce((best, value) => (counts.get(value.id) || 0) < (counts.get(best.id) || 0) ? value : best);
+  const eligible = stories.filter(story => story.id !== "lion-mouse");
+  const story = eligible.reduce((best, value) => (counts.get(value.id) || 0) < (counts.get(best.id) || 0) ? value : best);
   return copy(story);
 }

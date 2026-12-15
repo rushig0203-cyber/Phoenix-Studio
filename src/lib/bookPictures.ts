@@ -61,10 +61,11 @@ type BookPictures = {
   fps: number;
   onStage(stage: string): Promise<unknown>;
   encodeShot(image: string, video: string, frames: number, motion: Motion, detail: boolean): Promise<void>;
+  encodeActionShot?(clip: string, video: string, frames: number): Promise<void>;
 };
 
 /** Reuse only a previously checked picture for this exact beat and continuity reference. */
-export async function prepareBookPictures({directory, scenes, bookStoryId, cues, phraseCues = [], duration, width, height, fps, onStage, encodeShot}: BookPictures) {
+export async function prepareBookPictures({directory, scenes, bookStoryId, cues, phraseCues = [], duration, width, height, fps, onStage, encodeShot, encodeActionShot}: BookPictures) {
   if (!Number.isFinite(duration) || duration <= 0 || duration > 210 || scenes.length < 1 || scenes.length > 8 || cues.length !== scenes.length
     || scenes.some((scene, index) => {
       const cue = cues[index];
@@ -82,6 +83,20 @@ export async function prepareBookPictures({directory, scenes, bookStoryId, cues,
   const cuts = [0, ...cues.slice(1).map(cue => Math.round(cue.start * fps)), Math.ceil(duration * fps)];
   if (cuts.slice(1).some((cut, index) => cut - cuts[index] < Math.floor(.5 * fps))) {
     throw new BookIllustrationQualityError("Book scenes are too short to follow. Try a longer excerpt with clearly separated actions.");
+  }
+  if (story?.motionClips) {
+    if (!encodeActionShot || story.motionClips.length !== scenes.length) throw new BookIllustrationQualityError("This book video requires its full set of animated action shots.");
+    const playlist: string[] = [];
+    for (const [index, clip] of story.motionClips.entries()) {
+      if (!/^[a-z0-9-]{1,80}\.mp4$/u.test(clip)) throw new BookIllustrationQualityError("A bundled animated book shot has an invalid filename.");
+      const video = `book-action-${index + 1}.mp4`;
+      const frames = cuts[index + 1] - cuts[index];
+      await onStage(`Timing animated action ${index + 1}/${scenes.length} · ${scenes[index].title}`);
+      await encodeActionShot(path.join(process.cwd(), "public", "book-story-art", clip), video, frames);
+      playlist.push(`file '${video}'\nduration ${(frames / fps).toFixed(9)}`);
+    }
+    await fs.writeFile(path.join(directory, "scenes.txt"), playlist.join("\n") + "\n", "utf8");
+    return { shots: playlist.length, illustrations: scenes.length, acted: true };
   }
   const phraseStarts = phraseCues.map(cue => Math.round(cue.start * fps));
   const sceneCuts = scenes.map((_, index) => bookShotCuts(cuts[index], cuts[index + 1], phraseStarts, fps));
@@ -210,7 +225,7 @@ export async function prepareBookPictures({directory, scenes, bookStoryId, cues,
       }
     }
     await fs.writeFile(path.join(directory,"scenes.txt"),timeline.join("\n")+"\n","utf8");
-    return { shots: timeline.length, illustrations: scenes.length + extraAngles.size };
+    return { shots: timeline.length, illustrations: scenes.length + extraAngles.size, acted: false };
   } finally {
     sharp.cache(false);
   }

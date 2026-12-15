@@ -375,6 +375,33 @@ test('automatic book creation uses bundled scenes without writing or remote artw
   }
 });
 
+test('the animated Lion opens on the net and uses one moving shot per narrated beat', async () => {
+  const { automaticBookStory, pickAutomaticBookStory } = require('../src/lib/automaticBookStories');
+  const { prepareBookPictures } = require('../src/lib/bookPictures');
+  const story = pickAutomaticBookStory(['crow-pitcher', 'lion-mouse']);
+  assert.equal(story.id, 'lion-mouse-animated');
+  assert.ok(automaticBookStory('lion-mouse'), 'The saved illustrated edition must still resolve');
+  assert.match(story.scenes[0].narration, /lion lunged.*ropes pulled tight/);
+  const cuts = [0, 3, 7, 12, 16, 20];
+  const directory = fs.mkdtempSync(path.join(temporary, 'acted-book-'));
+  const shots = [];
+  const result = await prepareBookPictures({
+    directory, scenes: story.scenes, bookStoryId: story.id, duration: 20, fps: 24, width: 720, height: 1280,
+    cues: story.scenes.map((scene, i) => ({ start: cuts[i], end: cuts[i + 1], text: scene.narration })),
+    onStage: async () => {}, encodeShot: async () => assert.fail('Animated story tried to encode a camera move on a still'),
+    encodeActionShot: async (clip, _target, frames) => {
+      const filename = path.basename(clip);
+      const bytes = fs.readFileSync(path.join(project, 'public', 'book-story-art', filename));
+      assert.equal(bytes.toString('ascii', 4, 8), 'ftyp');
+      shots.push({ filename, frames });
+    },
+  });
+  assert.equal(result.acted, true);
+  assert.deepEqual(shots.map(shot => shot.filename), story.motionClips);
+  assert.deepEqual(shots.map(shot => shot.frames), [72, 96, 120, 96, 96]);
+  assert.equal(fs.readFileSync(path.join(directory, 'scenes.txt'), 'utf8').match(/duration /g).length, 5);
+});
+
 test('writer quota keeps the owner excerpt queued for automatic recovery', async () => {
   const kids = require('../src/lib/kidsRenderer'), settings = require('../src/lib/writingSettings'), writer = require('../src/lib/writingModel');
   const available = kids.kidsRendererAvailable, readSettings = settings.readWritingSettings, generate = writer.generateWritingModel;
