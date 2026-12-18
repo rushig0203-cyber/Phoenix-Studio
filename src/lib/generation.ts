@@ -7,8 +7,11 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { renderKidsVideo, type KidsRenderInput } from "./kidsRenderer";
-import { BookIllustrationQualityError } from "./bookPictures";
+import { storySoundProfile } from "./storySound";
+import { BookIllustrationQualityError, BookUnsupportedSceneError } from "./bookPictures";
 import { automaticBookStory } from "./automaticBookStories";
+import { directBookScenes } from "./bookPerformance";
+import { prepareMovingBookScenes, verifyShortenedBookScenes } from "./bookMotionPreparation";
 import { hasBookSceneIllustrations, illustrateSavedBookScenes } from "./bookAdaptation";
 import { withFileLock } from "./fileLock";
 import { JobHistoryConflictError } from "./jobHistory";
@@ -22,7 +25,8 @@ import { STOCK_PLAYBACK_POLICY, supportsNativeStockPlayback } from "./stockPlayb
 import { LOCAL_STOCK_VOICE_PROTOCOL, supportsLocalStockVoice } from "./localVoiceProtocol";
 import { getCreativeGuidance } from "./qualityManager";
 import type { CreativeGuidance } from "./managerTypes";
-import { generateWritingModel, withWritingSession, isWritingWaitError, WritingQuotaWaitError, isWriterQuotaWaiting, writerQuotaBackupReady } from "./writingModel";
+import { generateWritingModel, withWritingSession, isWritingWaitError, creationWaitDetails, isWriterQuotaWaiting, writerQuotaBackupReady } from "./writingModel";
+import type { CreationWait } from "./creationWait";
 import { editStockNarration, stockVoiceRate, stockPostCopy, type EditorialReview, type EditorialAttempt, type EditorialCheckpoint } from "./stockEditorial";
 import { NEWS_REPORT_WORDS, newsWritingContext, type NewsResearch } from "./newsResearch";
 import { NEWS_STOCK_VISUAL_POLICY, NEWS_MIXED_VISUAL_POLICY, NEWS_PAINTED_VISUAL_POLICY, NEWS_LAYER_PROTOCOL, supportsNewsStockVisualPolicy, assertNewsStockRender, type NewsVisualPolicy } from "./newsVisualPolicy";
@@ -30,7 +34,7 @@ import { newsPresentation, newsAllowsNarrationBed, stockNarrationPresentation, s
 import { selectStockRecording, stockRecordingFile, stockRecordingMetadata, type StockRecordingSelection } from "./stockMusicLibrary";
 import { artifactReference, type ReviewArtifacts } from "./reviewArtifacts";
 import { parseSrt, validateTimedCaptions } from "./timedCaptions";
-import { NewsArtworkIncompleteError, prepareNewsIllustrationArt, prepareLayeredNewsArt } from "./newsIllustrationArt";
+import { NewsArtworkIncompleteError, prepareNewsIllustrationArt, prepareNewsActionArt } from "./newsIllustrationArt";
 import { prepareStockCreation, type StockPreparation } from "./stockPreparation";
 import { planCreativeBrief, creativeBriefInstructions, type CreativeBrief, type CreativeBriefAttempt } from "./creativeBrief";
 import { stockNarrationDirection } from "./creativeDirection";
@@ -38,6 +42,7 @@ import { stockNatureSubject } from "./footageSemantics";
 import type { KidsStoryAttempt } from "./kidsStoryQuality";
 import {
   ensureReviewFolders,
+  reviewRoot,
   getReviewFile,
   makeReviewFile,
   outputPath,
@@ -53,7 +58,9 @@ export type GenerationInput = {
   bookExcerpt?: string;
   bookPlanVersion?: number;
   bookStoryId?: string;
+  preserveBookExcerpt?: boolean;
   bookScenes?: import("./bookAdaptation").BookScene[];
+  bookSourceScenes?: import("./bookAdaptation").BookScene[];
   newsVisualPolicy?: NewsVisualPolicy;
   reviewMode?: "final" | "storyboard";
   scriptLocked?: boolean;
@@ -72,6 +79,8 @@ export type GenerationInput = {
   newsArtNotice?: string;
   newsPaintingHashes?: string[];
   newsMotionLayerHashes?: string[];
+  newsSourceStoryboard?: import("./stockStoryboard").StockBeat[];
+  newsOmittedSceneIndexes?: number[];
   topic: string;
   script?: string;
   scriptOrigin?: "owner" | "local-model";
@@ -132,6 +141,7 @@ export type LocalGenerationJob = {
   manualRetryCount?: number;
   attempts?: AttemptRecord[];
   nextAttemptAt?: string;
+  wait?: CreationWait;
   writerQuotaWait?: boolean;
   queuedAt: string;
   createdAt: string;
@@ -331,6 +341,8 @@ export async function removeGenerationJob(id: string) {
       finishedAt: job.finishedAt || now,
       updatedAt: now,
       nextAttemptAt: undefined,
+      wait: undefined,
+      writerQuotaWait: undefined,
       providerLeaseOwner: undefined,
       providerLeaseExpiresAt: undefined,
       localRenderLeaseOwner: undefined,
@@ -345,6 +357,10 @@ async function updateJob(id: string, change: Partial<LocalGenerationJob>, resetP
     const index = jobs.findIndex((job) => job.id === id);
     if (index < 0 || jobs[index].archivedAt || jobs[index].status === "CANCELLED") return null;
     const current = jobs[index];
+    if (change.wait?.step === "artwork" || change.wait?.step === "animation" || change.wait?.step === "verification") {
+      const scene = /\bscene (\d{1,2})(?: of |\/)\d+\b/i.exec(current.stage || "");
+      if (scene) change.wait = { ...change.wait, scene: Number(scene[1]) };
+    }
     const progress = change.progress === undefined
       ? current.progress
       : resetProgress
@@ -386,6 +402,7 @@ async function claimQueuedJob() {
       stage: candidate.retryCount ? `Starting local attempt ${candidate.retryCount + 1} of 3` : "Starting local creation",
       error: undefined,
       nextAttemptAt: undefined,
+      wait: undefined,
       writerQuotaWait: undefined,
       startedAt,
       finishedAt: undefined,
@@ -414,7 +431,8 @@ export async function requireStockStoryboardRenderer(approvedFootage = false, ne
   if ((newsPolicy === NEWS_MIXED_VISUAL_POLICY || newsPolicy === NEWS_PAINTED_VISUAL_POLICY) && news && !api?.components?.schemas?.PhoenixStoryBeat?.properties?.illustration) throw new Error("Update and restart the local renderer for the exact saved editorial illustration plan before creating this report.");
   if (news && newsPolicy === NEWS_PAINTED_VISUAL_POLICY && !api?.components?.schemas?.TaskVideoRequest?.properties?.phoenix_news_art) throw new Error("Restart the updated renderer to create a full painted News report.");
   if (news && newsPolicy === NEWS_PAINTED_VISUAL_POLICY
-    && !api?.components?.schemas?.TaskVideoRequest?.properties?.phoenix_news_layer_protocol) {
+    && (!JSON.stringify(api?.components?.schemas?.TaskVideoRequest?.properties?.phoenix_news_layer_protocol ?? {}).includes(NEWS_LAYER_PROTOCOL)
+      || !api?.components?.schemas?.PhoenixPaintedScene?.properties?.video)) {
     throw new Error("Restart the updated renderer before creating animated News scenes with independent moving subjects.");
   }
   if (news && !supportsNewsPresentation(api?.components?.schemas?.TaskVideoRequest?.properties)) throw new Error("Update and restart the local renderer for measured news captions before creating this report. Existing videos and narration are retained.");
@@ -964,7 +982,7 @@ async function completeStockJob(job: LocalGenerationJob, input: GenerationInput,
   await updateJob(job.id, { status: "COMPLETED", progress: 100, stage: "Stock video ready for review", duration: media.duration, error: undefined, finishedAt: new Date().toISOString() });
 }
 
-async function runChildrenJob(job: LocalGenerationJob, input: GenerationInput) {
+async function runChildrenJob(job: LocalGenerationJob, input: GenerationInput): Promise<void> {
   if (await existingReadyOutput(job, input)) return;
   const creationType = input.creationType as KidsRenderInput["creationType"];
   const episodeLabel = input.episodeNumber && input.episodeCount
@@ -980,11 +998,29 @@ async function runChildrenJob(job: LocalGenerationJob, input: GenerationInput) {
     input.bookScenes = await withWritingSession(() => illustrateSavedBookScenes(input.topic, input.bookScenes!));
     await updateJob(job.id, { requestJson: JSON.stringify(input), stage: "Illustration plan saved for the existing narration" });
   }
+  if (input.bookScenes?.length && automaticStory?.id !== "lion-mouse-animated" && !input.bookScenes.every(scene => scene.performance)) {
+    const original = input.bookScenes;
+    input.bookScenes = directBookScenes(original, undefined, true);
+    input.bookSourceScenes ??= original;
+    input.script = input.bookScenes.map(scene => scene.narration).join(" ");
+    input.sceneNarration = input.bookScenes.map(scene => scene.narration);
+    await updateJob(job.id, { requestJson: JSON.stringify(input), stage: "Moving scenes retained · timing the complete edit" });
+  }
+  if (input.bookScenes?.some(scene => scene.performance?.type === "hosted")) {
+    const original = input.bookScenes;
+    input.bookSourceScenes ??= original;
+    input.bookScenes = await prepareMovingBookScenes(path.join(reviewRoot(), "work", "kids-" + job.id), original, stage => updateJob(job.id, { stage }));
+    input.script = input.bookScenes.map(scene => scene.narration).join(" ");
+    input.sceneNarration = input.bookScenes.map(scene => scene.narration);
+    await updateJob(job.id, { requestJson: JSON.stringify(input), stage: "Moving scenes checked · recording the final edit" });
+  }
   if (book && input.narrationBed === undefined) {
-    input.narrationBed = selectStockRecording("warm", job.id, await recentNarrationRecordingIds(), false, [], true);
+    const profile = storySoundProfile(input.bookScenes!.map(scene => scene.narration).join(" "));
+    input.narrationBed = selectStockRecording(profile.mood, job.id, await recentNarrationRecordingIds(), true, [], true);
     await updateJob(job.id, { requestJson: JSON.stringify(input), stage: "Quiet book soundtrack saved for this job" });
   }
-  const result = await renderKidsVideo(job.id, {
+  let result: Awaited<ReturnType<typeof renderKidsVideo>>;
+  try { result = await renderKidsVideo(job.id, {
     bookScenes: input.bookScenes,
     bookStoryId: automaticStory?.id,
     bookMusicBed: book ? input.narrationBed ?? undefined : undefined,
@@ -1012,6 +1048,19 @@ async function runChildrenJob(job: LocalGenerationJob, input: GenerationInput) {
     episodeCount: input.episodeCount,
     episodeBeat: input.episodeBeat,
   }, async (progress, stage) => updateJob(job.id, { progress, stage: `${episodeLabel}${stage}` }));
+  } catch (error) {
+    if (!(error instanceof BookUnsupportedSceneError) || !input.bookScenes || input.bookStoryId
+      || !Number.isInteger(error.sceneIndex) || error.sceneIndex < 0 || error.sceneIndex >= input.bookScenes.length) throw error;
+    const original = input.bookScenes;
+    const retained = original.filter((_, index) => index !== error.sceneIndex);
+    await verifyShortenedBookScenes(input.bookSourceScenes || original, retained);
+    input.bookSourceScenes ??= original;
+    input.bookScenes = retained;
+    input.script = retained.map(scene => scene.narration).join(" ");
+    input.sceneNarration = retained.map(scene => scene.narration);
+    await updateJob(job.id, { requestJson: JSON.stringify(input), stage: "Unsupported scene removed · rebuilding the shorter edit" });
+    return runChildrenJob(job, input);
+  }
   const similarity = await highestSeriesSimilarity(input.seriesId, result.captions);
   const tooSimilarToEarlierPart = similarity >= 0.72;
   const target = input.targetPlatform === "YouTube" ? "youtube" : "instagram";
@@ -1152,8 +1201,8 @@ async function startStockJob(job: LocalGenerationJob, input: GenerationInput) {
   const renderer = await requireStockStoryboardRenderer(Boolean(input.storyboard?.some(beat => beat.assetId)) || Boolean(input.research) || measured, Boolean(input.research), input.voice === "local-windows-voice", input.newsVisualPolicy, measured);
   await updateJob(job.id, { progress: 5, stage: "Preparing the script and exact footage through the shared creation pipeline" });
   const plan = await prepareStockCreation(input, input.stockPreparation?.scenes, (saved, _scenes, stage) => updateJob(job.id, { stage, duration: saved.duration, requestedDuration: saved.requestedDuration ?? saved.duration, requestJson: JSON.stringify(saved) }));
-  const script = plan.input.script!;
-  const storyboard = plan.input.storyboard!;
+  let script = plan.input.script!;
+  let storyboard = plan.input.storyboard!;
   if (storyboard.some(beat => beat.still) && !renderer.referencePhotos) throw new Error("Restart the updated local renderer to use the saved reference photos. Your draft is retained.");
   const prepared: GenerationInput = { ...plan.input, rendererProtocol: 1, newsVisualPolicy: plan.input.research ? plan.input.newsVisualPolicy || NEWS_STOCK_VISUAL_POLICY : undefined, visualTerms: storyboard.map(beat => beat.query), visualTermsOrigin: input.visualTermsOrigin || (input.visualTerms?.length ? "owner" : "local-model") };
   if (measured) {
@@ -1168,16 +1217,30 @@ async function startStockJob(job: LocalGenerationJob, input: GenerationInput) {
       onWarning: warning => { prepared.newsArtNotice = warning; },
       onProgress: async stage => { await updateJob(job.id, { stage }); },
     }) : [];
-  let layeredArt: Awaited<ReturnType<typeof prepareLayeredNewsArt>> | undefined;
+  let layeredArt: Awaited<ReturnType<typeof prepareNewsActionArt>> | undefined;
   if (fullPainting) {
     if (art.length !== storyboard.length || !art.length || art.some((asset, index) => asset.section !== index)) {
       throw new NewsArtworkIncompleteError("A painted scene is missing. The report and completed artwork are saved for retry.");
     }
-    prepared.newsPaintingHashes = art.map(asset => asset.digest);
-    layeredArt = await prepareLayeredNewsArt({ jobId: job.id, research: prepared.research!, storyboard, variation: job.manualRetryCount,
+    layeredArt = await prepareNewsActionArt({ jobId: job.id, research: prepared.research!, storyboard, variation: job.manualRetryCount,
       onProgress: async stage => { await updateJob(job.id, { stage }); },
     }, art);
-    prepared.newsMotionLayerHashes = layeredArt.map(asset => asset.motion.digest);
+    if(layeredArt.length !== storyboard.length) {
+      const {assertRetainedNewsScenes}=await import("./newsAction");
+      const retained=assertRetainedNewsScenes(storyboard,layeredArt.map(asset=>storyboard[asset.section]));
+      const omitted=storyboard.flatMap((_,index)=>layeredArt!.some(asset=>asset.section===index)?[]:[index]);
+      prepared.newsSourceStoryboard ??= storyboard;
+      prepared.newsOmittedSceneIndexes=omitted;
+      storyboard=retained;
+      script=storyboard.map(beat=>beat.narration).join(" ");
+      Object.assign(prepared,{script,storyboard,visualTerms:storyboard.map(beat=>beat.query),editorial:undefined,editorialCheckpoint:undefined,stockPreparation:undefined});
+      await updateJob(job.id,{stage:"Unsupported optional scenes removed · checking the shorter report",requestJson:JSON.stringify(prepared)});
+      const checked=await createStockScript({...prepared,scriptLocked:false});
+      if(checked.replace(/\s+/g," ").trim()!==script) throw new NewsArtworkIncompleteError("The shorter report needs a complete source-backed ending. Its source and accepted scenes are saved.");
+      layeredArt=layeredArt.map((asset,index)=>({...asset,section:index}));
+    }
+    prepared.newsPaintingHashes = layeredArt.map(asset => asset.digest);
+    prepared.newsMotionLayerHashes = layeredArt.map(asset => asset.actionDigest);
   }
   await updateJob(job.id, { progress: 12, stage: fullPainting ? "Rendering the painted scenes with timed narration" : "Submitting the script to the local stock-video renderer", requestJson: JSON.stringify(prepared) });
   let response: Response;
@@ -1261,7 +1324,7 @@ async function startStockJob(job: LocalGenerationJob, input: GenerationInput) {
 
 async function retryOrFail(job: LocalGenerationJob, error: unknown, failedStage: string) {
   if (isWritingWaitError(error)) {
-    return updateJob(job.id, { status: "QUEUED", stage: error.message, error: undefined, writerQuotaWait: error instanceof WritingQuotaWaitError, nextAttemptAt: new Date(Date.now() + error.retryAfterMs).toISOString(), startedAt: undefined, finishedAt: undefined, providerLeaseOwner: undefined, providerLeaseExpiresAt: undefined, localRenderLeaseOwner: undefined, localRenderLeaseExpiresAt: undefined });
+    return updateJob(job.id, { status: "QUEUED", stage: error.message, error: undefined, ...creationWaitDetails(error), startedAt: undefined, finishedAt: undefined, providerLeaseOwner: undefined, providerLeaseExpiresAt: undefined, localRenderLeaseOwner: undefined, localRenderLeaseExpiresAt: undefined });
   }
   const message = error instanceof Error ? error.message : "Local creation failed";
   const attempt = job.retryCount + 1;

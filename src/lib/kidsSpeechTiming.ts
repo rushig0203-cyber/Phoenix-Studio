@@ -11,6 +11,71 @@ export type SpeechTiming = {
 
 type TimedCaption = { text: string; start: number; end: number; duration: number };
 
+// Keep scene, utterance and subtitle boundaries separate. A line wrap must
+// never cause a new recording in the middle of a spoken sentence.
+const weakEnd = /^(?:a|an|the|and|but|or|so|to|at|by|for|with|on|of|into|from|his|its|her|their|और|या|लेकिन|एक|कि|वह|इस|उस|के|की|का|में|को|से|तक|पर|ने)$/iu;
+const title = /^(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr)\.$/iu;
+const breakAfter = /[,;:—–][”"’)]?$/u;
+
+/** Prefer a grammatical break over a full first subtitle and a one-word tail. */
+function readableCaptions(words: string[], maxWords: number) {
+  const result: string[] = [];
+  for (let pos = 0; pos < words.length;) {
+    const left = words.length - pos;
+    let limit = Math.min(left, maxWords);
+    while (limit > 1 && words.slice(pos, pos + limit).join(" ").length > 50) limit--;
+    let take = limit;
+    if (left > limit) {
+      const ideal = left / Math.ceil(left / limit);
+      let best = Infinity;
+      for (let size = 1; size <= limit; size++) {
+        const last = words[pos + size - 1];
+        const penalty = Math.abs(size - ideal) + (left - size === 1 || size === 1 ? 12 : 0)
+          + (weakEnd.test(last) ? 6 : 0) + (title.test(last) ? 30 : 0)
+          - (breakAfter.test(last) ? 4 : 0);
+        if (penalty <= best) { best = penalty; take = size; }
+      }
+    }
+    result.push(words.slice(pos, pos + take).join(" "));
+    pos += take;
+  }
+  return result;
+}
+
+/** One bounded call per spoken thought. Each call can contain several captions. */
+export function storySpeechPlan(scenes: string[], requestedMaximum = 7) {
+  const captions: string[] = [], phraseSizes: number[] = [];
+  const maxWords = Number.isFinite(requestedMaximum) ? Math.max(5, Math.min(7, Math.floor(requestedMaximum))) : 7;
+  for (const scene of scenes) {
+    const source = scene.replace(/\s+/gu, " ").trim();
+    const masked = source.replace(/\b(Mr|Mrs|Ms|Dr|Prof|Sr|Jr)\./giu, "$1_");
+    const segmenter = new Intl.Segmenter(/[\u0900-\u097f]/u.test(scene) ? "hi" : "en", { granularity:"sentence" });
+    for (const { index, segment } of segmenter.segment(masked)) {
+      const words = source.slice(index, index + segment.length).trim().split(" ");
+      for (let pos = 0; pos < words.length;) {
+        let take = Math.min(32, words.length - pos);
+        while (take > 1 && words.slice(pos, pos + take).join(" ").length > 240) take--;
+        if (take < words.length - pos) {
+          // Only very long sentences need extra utterances. Split at a clause
+          // if possible and avoid leaving the last few words on their own.
+          const end = Math.max(1, Math.min(take, words.length - pos - 4));
+          take = end;
+          for (let size = end; size >= Math.max(4, end / 2); size--) {
+            if (breakAfter.test(words[pos + size - 1]) || /^(and|but|yet|और|पर|लेकिन)$/iu.test(words[pos + size])) {
+              take = size; break;
+            }
+          }
+        }
+        const lines = readableCaptions(words.slice(pos, pos + take), maxWords);
+        phraseSizes.push(lines.length);
+        captions.push(...lines);
+        pos += take;
+      }
+    }
+  }
+  return { captions, phraseSizes };
+}
+
 /** Regroup whole measured phrases; never invent an onset inside a phrase. */
 export function regroupKidsPhraseCues(scenes: string[], phrases: TimedCaption[]): TimedCaption[] | null {
   if (!scenes.length || scenes.length > 250 || !phrases.length || phrases.length > 250) return null;

@@ -6,6 +6,8 @@ import { generateBookIllustration, requireBookIllustrationSettings } from "./boo
 import { checkBookIllustration } from "./bookVisualVerification";
 import { automaticBookStory } from "./automaticBookStories";
 import type { BookScene } from "./bookAdaptation";
+import { prepareBookActionFrames } from "./bookActionFrames";
+import type { StorySoundEvent } from "./storySound";
 
 type SceneCue = { start: number; end: number; text: string };
 type Motion = NonNullable<BookScene["motion"]>;
@@ -14,6 +16,9 @@ const normalize = (value: string) => value.replace(/\s+/g, " ").trim();
 const noFile = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
 
 export class BookIllustrationQualityError extends Error {}
+export class BookUnsupportedSceneError extends BookIllustrationQualityError {
+  constructor(readonly sceneIndex: number) { super("This generated action cannot cover its full spoken scene. The unsupported scene is excluded from the edit."); }
+}
 
 /** Fit long illustrated beats within eight seconds per camera angle, using spoken phrase starts where they fit. */
 export function bookShotCuts(start: number, end: number, phraseStarts: number[], fps: number) {
@@ -62,10 +67,11 @@ type BookPictures = {
   onStage(stage: string): Promise<unknown>;
   encodeShot(image: string, video: string, frames: number, motion: Motion, detail: boolean): Promise<void>;
   encodeActionShot?(clip: string, video: string, frames: number): Promise<void>;
+  encodeFrames?(pattern: string, video: string, frames: number, sampleFps: number): Promise<void>;
 };
 
 /** Reuse only a previously checked picture for this exact beat and continuity reference. */
-export async function prepareBookPictures({directory, scenes, bookStoryId, cues, phraseCues = [], duration, width, height, fps, onStage, encodeShot, encodeActionShot}: BookPictures) {
+export async function prepareBookPictures({directory, scenes, bookStoryId, cues, phraseCues = [], duration, width, height, fps, onStage, encodeShot, encodeActionShot, encodeFrames}: BookPictures): Promise<{shots:number;illustrations:number;acted:boolean;effects?:StorySoundEvent[]}> {
   if (!Number.isFinite(duration) || duration <= 0 || duration > 210 || scenes.length < 1 || scenes.length > 8 || cues.length !== scenes.length
     || scenes.some((scene, index) => {
       const cue = cues[index];
@@ -97,6 +103,10 @@ export async function prepareBookPictures({directory, scenes, bookStoryId, cues,
     }
     await fs.writeFile(path.join(directory, "scenes.txt"), playlist.join("\n") + "\n", "utf8");
     return { shots: playlist.length, illustrations: scenes.length, acted: true };
+  }
+  if (scenes.every(scene => scene.performance)) {
+    if (!encodeFrames) throw new BookIllustrationQualityError("Restart Phoenix to finish the saved animated scenes.");
+    return prepareBookActionFrames({directory,scenes,cues,duration,width,height,fps,onStage,encodeFrames,encodeActionShot});
   }
   const phraseStarts = phraseCues.map(cue => Math.round(cue.start * fps));
   const sceneCuts = scenes.map((_, index) => bookShotCuts(cuts[index], cuts[index + 1], phraseStarts, fps));

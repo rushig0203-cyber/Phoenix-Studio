@@ -8,6 +8,7 @@ import { HeavyWorkWaitError, heavyWorkStatus, tryWithLocalRenderSlot } from "./r
 import { createGenerationJobs, type GenerationInput } from "./generation";
 import { createContent, type KidsRenderInput } from "./kidsRenderer";
 import { pickAutomaticBookStory } from "./automaticBookStories";
+import { directBookScenes, localBookScenes } from "./bookPerformance";
 import { BOOK_PLAN_VERSION, hasBookSceneIllustrations, writeBookAdaptation } from "./bookAdaptation";
 import { krishnaStoryPreset } from "./krishnaStory";
 import { originalSongStyle } from "./songWriting";
@@ -22,7 +23,7 @@ import { prepareStockCreation } from "./stockPreparation";
 import type { CreationDraft, DraftScene } from "./creationDraftTypes";
 import { readNarratedStill } from "./openStockCatalog";
 import { NEWS_MIXED_VISUAL_POLICY, NEWS_PAINTED_VISUAL_POLICY, assertPaintedNewsPlan, newsIllustrationQuery, readNewsIllustration } from "./newsVisualPolicy";
-import { isWritingWaitError, withWritingSession, writingModelIdentity, WritingQuotaWaitError, isWriterQuotaWaiting as quotaWaiting, writerQuotaBackupReady as quotaBackupReady } from "./writingModel";
+import { isWritingWaitError, withWritingSession, writingModelIdentity, creationWaitDetails, isWriterQuotaWaiting as quotaWaiting, writerQuotaBackupReady as quotaBackupReady } from "./writingModel";
 
 const storeFile = () => path.join(reviewRoot(), "creation-drafts.json");
 const leaseOwner = `${process.pid}-${crypto.randomUUID()}`;
@@ -250,6 +251,8 @@ export async function changeDraftStatus(id: string, version: number, action: "re
     draft.stage = action === "archive" ? "Draft archived; saved media retained" : "Queued to resume planning";
     draft.version++; draft.updatedAt = new Date().toISOString(); draft.error = undefined;
     draft.nextAttemptAt = undefined;
+    draft.wait = undefined;
+    draft.writerQuotaWait = undefined;
     return draft;
   });
 }
@@ -302,6 +305,7 @@ export async function processNextCreationDraft() {
       selected.status = "PLANNING"; selected.stage = selected.input.reviewMode === "final" ? "Planning — rendering will start automatically" : "Planning — video will wait for your approval";
       selected.leaseOwner = leaseOwner; selected.leaseUntil = Date.now() + leaseMs; selected.version++;
       selected.nextAttemptAt = undefined;
+      selected.wait = undefined;
       selected.writerQuotaWait = undefined;
       return selected;
     });
@@ -319,7 +323,8 @@ export async function processNextCreationDraft() {
       const preset = !isBook && draft.input.creationType === "children-story" ? krishnaStoryPreset(draft.input.topic, draft.input.language) : null;
       const studioStory = preset?.script === draft.input.script?.trim() ? preset : null;
       const savedBookScenes = isBook && (draft.input.bookStoryId || draft.input.bookPlanVersion === BOOK_PLAN_VERSION) && hasBookSceneIllustrations(draft.input.bookScenes)
-        ? draft.input.bookScenes : undefined;
+        ? draft.input.bookScenes : draft.input.preserveBookExcerpt && draft.input.bookExcerpt && !draft.input.seriesId
+          ? localBookScenes(draft.input.bookExcerpt) : undefined;
       // This phase is bounded text and catalogue metadata only: it must never
       // download/decode media, submit singing, or invoke the video renderer.
       const preparePlan = async () => {
@@ -333,9 +338,13 @@ export async function processNextCreationDraft() {
           const bookPart = seriesId && episodeNumber && episodeCount
             ? { number: episodeNumber, total: episodeCount, previousVisual }
             : undefined;
-          const bookScenes = savedBookScenes ?? await writeBookAdaptation(seriesTitle || draft.input.topic, draft.input.bookExcerpt!, bookPart);
+          const planned = savedBookScenes ?? await writeBookAdaptation(
+            seriesTitle || draft.input.topic, draft.input.bookExcerpt!, bookPart, draft.input.preserveBookExcerpt,
+          );
+          const bookScenes = (draft.input.preserveBookExcerpt || draft.input.bookStoryId === "crow-pitcher") && !planned.every(s => s.performance)
+            ? directBookScenes(planned, undefined, true) : planned;
           script = bookScenes.map(scene => scene.narration).join(" ");
-          draft.input = { ...draft.input, bookScenes, bookPlanVersion: BOOK_PLAN_VERSION, script, scriptOrigin: draft.input.bookStoryId ? undefined : "local-model" };
+          draft.input = { ...draft.input, bookSourceScenes: draft.input.bookSourceScenes ?? planned, bookScenes, bookPlanVersion: BOOK_PLAN_VERSION, script, scriptOrigin: draft.input.bookStoryId ? undefined : "local-model" };
           draft.scenes = bookScenes.map(scene => ({ narration: scene.narration, query: "" }));
         } else if (isStockDraft(draft)) {
           const prepared = await prepareStockCreation(draft.input, draft.scenes, async (input, scenes, stage) => {
@@ -416,7 +425,8 @@ export async function processNextCreationDraft() {
         const current = drafts.find(d => d.id === draft.id);
         if (!current || current.leaseOwner !== leaseOwner || !["PLANNING", "APPROVING"].includes(current.status)) return;
         if (isWritingWaitError(error) || error instanceof HostedSingingWaitError) {
-          Object.assign(current, { status: "QUEUED", stage: error.message, error: undefined, writerQuotaWait: error instanceof WritingQuotaWaitError, nextAttemptAt: new Date(Date.now() + error.retryAfterMs).toISOString(), version: current.version + 1, updatedAt: new Date().toISOString(), leaseUntil: undefined, leaseOwner: undefined });
+          const wait = creationWaitDetails(error, error instanceof HostedSingingWaitError ? { step: "singing", provider: "ACE-Step" } : undefined);
+          Object.assign(current, { status: "QUEUED", stage: error.message, error: undefined, ...wait, version: current.version + 1, updatedAt: new Date().toISOString(), leaseUntil: undefined, leaseOwner: undefined });
           return;
         }
         Object.assign(current, { status: "FAILED", stage: "Creation preparation failed — retry resumes saved progress", error: error instanceof Error ? error.message : "Planning failed.", version: current.version + 1, updatedAt: new Date().toISOString(), leaseUntil: undefined, leaseOwner: undefined });

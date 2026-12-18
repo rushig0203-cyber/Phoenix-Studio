@@ -46,6 +46,7 @@ test('CRLF checkout and Git output use the same exact LF patch for reverse check
       assert.deepEqual(result.calls.filter(call => call.args.includes('--no-index')).map(call => call.args.at(-1)), [
         'app/services/phoenix_storyboard.py',
         'app/services/phoenix_layered_motion.py',
+        'app/services/phoenix_news_action.py',
         'app/services/phoenix_artifacts.py',
         'app/services/phoenix_local_voice.py',
         'test/services/test_phoenix_storyboard.py',

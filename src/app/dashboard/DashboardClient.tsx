@@ -14,6 +14,7 @@ import ReviewLibrary from "@/components/ReviewLibrary";
 import ChannelInsights from "@/components/ChannelInsights";
 import CreationDrafts from "@/components/CreationDrafts";
 import JobProgress from "@/components/JobProgress";
+import { creationWaitLabel, type CreationWait } from "@/lib/creationWait";
 import StockReels from "@/components/StockReels";
 import QuickTemplates from "@/components/QuickTemplates";
 import { QUICK_TEMPLATE_STORAGE_KEY, parseQuickTemplateRequest, quickTemplateReview, type QuickTemplateRequest } from "@/lib/quickTemplates";
@@ -55,6 +56,8 @@ type AiJob = {
   status: string;
   progress: number;
   stage?: string;
+  nextAttemptAt?: string;
+  wait?: CreationWait;
   error?: string;
   retryCount: number;
   manualRetryCount?: number;
@@ -74,6 +77,8 @@ type DisplayJob = {
   progress: number;
   detail: string;
   stage?: string;
+  nextAttemptAt?: string;
+  wait?: CreationWait;
   completedClips?: number;
   totalClips?: number;
   error?: string;
@@ -93,7 +98,7 @@ function formatTime(totalSeconds: number) {
 }
 
 function timing(job: DisplayJob) {
-  if (job.status === "QUEUED") return "Waiting for the local worker";
+  if (job.status === "QUEUED") return creationWaitLabel(job.wait, job.nextAttemptAt) || "Waiting for the local worker";
   if (!job.elapsedSeconds) return "";
   const elapsed = `${formatTime(job.elapsedSeconds)} elapsed`;
   if (["RUNNING", "PROCESSING"].includes(job.status) && job.estimatedRemainingSeconds) {
@@ -344,6 +349,8 @@ export default function DashboardClient() {
       kind: "ai" as const,
       title: job.project.title,
       stage: job.stage,
+      nextAttemptAt: job.nextAttemptAt,
+      wait: job.wait,
       status: job.status,
       progress: job.progress,
       detail: `AI Creation · ${job.stage?.trim() || (job.status === "COMPLETED" ? "Completed · legacy stage details unavailable" : job.status === "FAILED" ? "Failed" : "Queued")}${job.retryCount ? ` · automatic retry ${job.retryCount}/3` : ""}${job.manualRetryCount ? ` · manual retry ${job.manualRetryCount}` : ""}`,
@@ -454,12 +461,12 @@ export default function DashboardClient() {
           {aiOpen ? <AICreation key={idea?.id || "custom"} initialKind={idea?.workflow === "business" ? "Business video" : idea?.workflow === "children-story" ? "Children's short story" : "General video"} initialTopic={idea?.title} onClose={() => closeWorkspace("video")} onStarted={(message, bookId) => started(message || "Video queued. Follow its progress below.", "creation", bookId)} /> : workspace === "video" ? (
             bookDraftId && (bookDraft || loading) && bookJob?.status !== "CANCELLED" && !bookNeedsAttention
               ? <div className="space-y-3">
-                <StudioActivity label={bookJob?.stage || bookDraft?.stage || "Preparing your book video"} percent={bookJob?.progress} />
+                <StudioActivity label={bookJob?.stage || bookDraft?.stage || "Preparing your video"} percent={bookJob?.progress} />
                 <Button size="sm" variant="outline" onClick={() => { setIdea(null); setAiOpen(true); }}>Create another video</Button>
               </div>
               : <div className="space-y-3">
                 {bookNeedsAttention ? <p role="status" className="text-sm">
-                  {bookJob?.error || bookDraft?.error || "This book video needs attention."}{" "}
+                  {bookJob?.error || bookDraft?.error || "This video needs attention."}{" "}
                   <a className="underline" href="#jobs" onClick={() => { setJobFilter("failed"); setJobPage(1); }}>See failed job</a>
                 </p> : null}
                 <Button onClick={() => { setIdea(null); setAiOpen(true); }}>Create another video</Button>
@@ -527,6 +534,7 @@ export default function DashboardClient() {
                             {failed ? <span data-job-attention>Needs attention</span> : completed ? <span>Completed</span> : job.status === "CANCELLED" ? <span>Cancelled</span> : null}
                           </span>
                           {!completed && !failed && job.status !== "CANCELLED" ? <JobProgress status={job.status} progress={job.progress} label={`${job.title} progress`} /> : null}
+                          {job.status === "QUEUED" && job.nextAttemptAt ? <span data-job-wait className="mt-1 block text-xs text-muted-foreground">{creationWaitLabel(job.wait, job.nextAttemptAt)}</span> : null}
                         </span>
                       </summary>
                       <div className={`${styles.jobDetails} mt-3 space-y-1 rounded-lg border border-border bg-card p-3 text-xs text-muted-foreground`}>

@@ -98,7 +98,7 @@ export async function POST(request: Request) {
       data.autoDuration = true;
       data.publishingFormat = "youtube-short";
       data.duration = 60;
-      data.language = "English";
+      data.language = /\p{Script=Devanagari}/u.test(data.bookExcerpt || "") ? "Hindi" : "English";
       data.voice = "local-windows-voice";
       data.songMode = "recording";
       data.hostedSongConsent = false;
@@ -210,6 +210,7 @@ export async function POST(request: Request) {
       publishingFormat,
       creationType: data.creationType,
       audienceAge: children && !isBook ? "3-6" : undefined,
+      preserveBookExcerpt: Boolean(data.bookExcerpt) || undefined,
       script: studioStory?.script || data.script,
       scriptOrigin: data.script?.trim() ? "owner" : undefined,
       visualTerms: data.visualTerms,

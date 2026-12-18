@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import type { CreationDraft } from "@/lib/creationDraftTypes";
 import { Button } from "./ui/button";
 import JobProgress from "./JobProgress";
+import { creationWaitLabel } from "@/lib/creationWait";
 
 export default function CreationDrafts({ drafts, onRefresh, onRequeued }: { drafts: CreationDraft[]; onRefresh: () => Promise<void>; onRequeued?: (draft: CreationDraft) => void }) {
   const [busy, setBusy] = useState<string | null>(null);
@@ -40,6 +41,7 @@ export default function CreationDrafts({ drafts, onRefresh, onRequeued }: { draf
                 {failed ? <span data-job-attention>Needs attention</span> : null}
               </span>
               {!failed ? <JobProgress label={`${draft.input.topic} progress`} status={draft.status} /> : null}
+              {draft.status === "QUEUED" && draft.nextAttemptAt ? <span data-job-wait className="mt-1 block text-xs text-muted-foreground">{creationWaitLabel(draft.wait, draft.nextAttemptAt)}</span> : null}
             </span>
           </summary>
           <div className="mt-3 space-y-2 rounded-lg border border-border bg-card p-3 text-xs text-muted-foreground">
@@ -47,7 +49,7 @@ export default function CreationDrafts({ drafts, onRefresh, onRequeued }: { draf
             {illustrations.length ? <p>Original editorial illustration · {[...new Set(illustrations.map(scene => scene.illustration!.subject))].join(", ")}. Each illustration is labelled in the finished video.</p> : null}
             {references ? <p>{references} reference photo{references === 1 ? "" : "s"} · labelled in the finished video.</p> : null}
             <p role="status" className="text-sm">{draft.status === "READY" ? "Queued for automatic rendering" : draft.stage}</p>
-            {draft.status === "QUEUED" && draft.nextAttemptAt && Number.isFinite(Date.parse(draft.nextAttemptAt)) ? <p>Next automatic check: <time dateTime={draft.nextAttemptAt}>{new Date(draft.nextAttemptAt).toLocaleString()}</time>.</p> : null}
+            {draft.status === "QUEUED" && draft.nextAttemptAt && Number.isFinite(Date.parse(draft.nextAttemptAt)) ? <p>Next automatic check: <time dateTime={draft.nextAttemptAt}>{new Date(draft.nextAttemptAt).toLocaleString()}</time>. Progress is saved and resumes while Phoenix is open.</p> : null}
             {draft.status === "QUEUED" && /Groq|quota/.test(draft.stage) ? <p>While writing waits, you can <a className="underline" href="#create">make a reel with stock footage</a>.</p> : null}
             {draft.error ? <div className="text-sm text-destructive"><p className="font-medium">Why this job failed</p><p className="mt-1 break-words">{draft.error.replace(/Edit this search or retry later\./g, "Retry to search again.")}</p></div> : null}
           </div>

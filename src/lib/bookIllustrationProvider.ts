@@ -2,6 +2,7 @@ import path from "node:path";
 import { readCloudflareWriterSettings, type WritingSettings } from "./writingSettings";
 import { WritingConfigurationError, WritingWaitError } from "./groqWriter";
 import { cloudflareDailyQuotaDelay, saveCloudflareDailyQuota } from "./providerQuota";
+import { cloudflareWait } from "./creationWait";
 import { withFileLock } from "./fileLock";
 
 const model = "@cf/black-forest-labs/flux-2-klein-4b";
@@ -51,7 +52,7 @@ function errorCode(value: unknown) {
 
 async function rejectResponse(settings: WritingSettings, response: Response, code?: number): Promise<never> {
   if (response.status === 402 || code === 5035) throw new WritingConfigurationError("Cloudflare requested billing or a paid plan for illustrations. Phoenix stopped; do not upgrade or add payment details. The saved story is retained.");
-  if (response.status === 429 || code === 3036) {
+  if (response.status === 429 || code === 3036 || code === 3040) {
     const now = Date.now(), raw = response.headers.get("retry-after");
     const parsed = raw && /^\d+(?:\.\d+)?$/.test(raw.trim()) ? Number(raw) * 1000
       : raw && Number.isFinite(Date.parse(raw)) ? Date.parse(raw) - now : 60_000;
@@ -61,7 +62,7 @@ async function rejectResponse(settings: WritingSettings, response: Response, cod
     if (code === 3036) await saveCloudflareDailyQuota(settings, until);
     throw new WritingWaitError(code === 3036
       ? "Cloudflare's daily Free allocation is exhausted. Book illustrations will wait for the UTC reset; saved artwork and narration are retained."
-      : "Cloudflare illustrations are temporarily rate-limited. Saved artwork and narration will resume after the wait.", Math.min(86_400_000, until - now));
+      : "Cloudflare illustrations are temporarily rate-limited. Saved artwork and narration will resume after the wait.", Math.min(86_400_000, until - now), cloudflareWait("artwork", code === 3036 ? until : 0, now));
   }
   if (response.status === 401 || response.status === 403) throw new WritingConfigurationError("Cloudflare rejected illustration access. Check the saved token, Workers AI permissions and Account ID; no other provider was contacted.");
   if (response.status === 404) throw new WritingConfigurationError("The exact Cloudflare illustration model is unavailable. No replacement or paid model was selected.");
@@ -99,7 +100,7 @@ export async function generateBookIllustration(settings: WritingSettings, input:
     || !Number.isSafeInteger(input.seed) || input.seed < 0 || input.seed > 0xffffffff) throw new Error("Book illustrations require a bounded prompt and a valid saved seed. No request was sent.");
   return withFileLock(path.join(process.cwd(), "storage", "private", "cloudflare-book-illustrations.lock"), async () => {
     const delay = await cloudflareDailyQuotaDelay(settings);
-    if (delay > 0) throw new WritingWaitError("Cloudflare's daily Free allocation is waiting for reset. Saved book artwork and narration are retained.", delay);
+    if (delay > 0) throw new WritingWaitError("Cloudflare's daily Free allocation is waiting for reset. Saved book artwork and narration are retained.", delay, cloudflareWait("artwork", Date.now() + delay));
     const current = requireBookIllustrationSettings();
     if (current.apiKey !== settings.apiKey || current.accountId !== settings.accountId) throw new WritingConfigurationError("Cloudflare illustration settings changed. Retry the saved story with the current connection; no request was sent.");
     const form = new FormData();
@@ -132,7 +133,7 @@ export async function generateBookIllustration(settings: WritingSettings, input:
     if (typeof encoded !== "string" || !encoded.length || encoded.length % 4 !== 0 || encoded.length > Math.ceil(maximumImageBytes / 3) * 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) throw new Error("Cloudflare returned invalid illustration image data. No URL or partial image was accepted.");
     return verifiedImage(Buffer.from(encoded, "base64"));
   }, { timeoutMs: 1_000, staleMs: 180_000 }).catch(error => {
-    if (error instanceof Error && error.message === "Timed out waiting for local store lock: cloudflare-book-illustrations.lock") throw new WritingWaitError("Another book illustration is finishing. Saved work will resume automatically.", 15_000);
+    if (error instanceof Error && error.message === "Timed out waiting for local store lock: cloudflare-book-illustrations.lock") throw new WritingWaitError("Another book illustration is finishing. Saved work will resume automatically.", 15_000, { step: "artwork" });
     throw error;
   });
 }

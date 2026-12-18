@@ -110,7 +110,7 @@ export async function createStockStoryboard(input: { topic: string; script: stri
     const disclosure = sentences.findIndex(sentence => sentence.toLowerCase() === NEWS_VISUAL_DISCLOSURE.toLowerCase());
     if (disclosure > 0) sentences.splice(disclosure - 1, 2, sentences[disclosure - 1] + " " + sentences[disclosure]);
     else if (disclosure === 0 && sentences.length > 1) sentences.splice(0, 2, sentences[0] + " " + sentences[1]);
-    const plan = groupNarrationSentences(sentences, Math.min(MAX_PAINTED_NEWS_SCENES, Math.ceil(input.duration / 6))).map(narration => {
+    const plan = groupNarrationSentences(sentences, MAX_PAINTED_NEWS_SCENES).map(narration => {
       const illustration = newsEditorialIllustration(research, narration);
       return { narration, query: newsIllustrationQuery(illustration), illustration };
     });

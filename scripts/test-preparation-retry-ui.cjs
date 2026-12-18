@@ -5,6 +5,11 @@ const vm = require('node:vm');
 const { test } = require('node:test');
 const ts = require('typescript');
 const jsx = require('react/jsx-runtime');
+const waitCode = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/lib/creationWait.ts'), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+const waitModule = { exports: {} };
+new vm.Script(waitCode).runInNewContext({ module: waitModule, exports: waitModule.exports });
 const source = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/components/CreationDrafts.tsx'), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
@@ -14,11 +19,11 @@ function nodes(node, predicate, found = []) {
   else if (node && typeof node === 'object') { if (predicate(node)) found.push(node); nodes(node.props?.children, predicate, found); }
   return found;
 }
-function harness(status = 'FAILED', createdAt = '2026-10-11T08:30:00Z', scenes = []) {
+function harness(status = 'FAILED', createdAt = '2026-10-11T08:30:00Z', scenes = [], extra = {}) {
   let position = 0, dirty = true, tree, mode = 'ok', requeued = 0, refreshes = 0;
   const slots = [], requests = [], order = [];
   const fixtureModule = { exports: {} };
-  const draft = { id: 'mock-draft', status, createdAt, version: 3, scenes, stage: 'Preparation failed', input: { topic: 'Local fixture', duration: 75, aspect: '9:16' } };
+  const draft = { id: 'mock-draft', status, createdAt, version: 3, scenes, stage: 'Preparation failed', input: { topic: 'Local fixture', duration: 75, aspect: '9:16' }, ...extra };
   const react = {
     useState(initial) { const index = position++; if (!(index in slots)) slots[index] = { value: initial }; return [slots[index].value, value => { slots[index].value = typeof value === 'function' ? value(slots[index].value) : value; dirty = true; }]; },
     useRef(initial) { const index = position++; return slots[index] ||= { current: initial }; },
@@ -28,6 +33,7 @@ function harness(status = 'FAILED', createdAt = '2026-10-11T08:30:00Z', scenes =
     if (name === 'react/jsx-runtime') return jsx;
     if (name === './ui/button') return { Button: 'button' };
     if (name === './JobProgress') return { default: 'progress-fixture' };
+    if (name === '@/lib/creationWait') return waitModule.exports;
     throw new Error(`Unexpected preparation UI import: ${name}`);
   }, fetch: async (url, options) => { requests.push({ url, ...options }); return mode === 'ok' ? Response.json({ status: 'QUEUED' }) : Response.json({ error: 'Saved draft changed; refresh it.' }, { status: 409 }); } });
   const h = {
@@ -45,6 +51,17 @@ test('explicit preparation retry sends one mocked versioned request and switches
   assert.equal(h.requests.length, 1); assert.equal(h.requests[0].method, 'PATCH');
   assert.deepEqual(JSON.parse(h.requests[0].body), { id: 'mock-draft', version: 3, action: 'retry' });
   assert.equal(h.requeued, 1); assert.equal(h.refreshes, 1); assert.deepEqual(h.order, ['requeued', 'refresh']);
+});
+
+test('queued preparation exposes its saved provider wait without opening details', () => {
+  const future=new Date(Date.now()+1800000).toISOString();
+  const h=harness('QUEUED',undefined,[],{stage:'Provider wait',nextAttemptAt:future,wait:{step:'artwork',scene:3,provider:'Cloudflare',reason:'quota',resetAt:future}});
+  const summary=nodes(h.tree,node=>node.type==='summary')[0];
+  assert.match(text(summary),/Scene 3 saved.*Free quota used up.*Resets in 30 min/);
+  assert.equal(h.requests.length,0);
+  const fallback=harness('QUEUED',undefined,[],{stage:'Temporary limit',nextAttemptAt:future,wait:{step:'writing',provider:'Groq',reason:'quota'}});
+  assert.match(text(nodes(fallback.tree,node=>node.type==='summary')[0]),/Checking again in 30 min/);
+  assert.doesNotMatch(text(nodes(fallback.tree,node=>node.type==='summary')[0]),/Resets/);
 });
 
 test('failed preparation retry stays in attention view with its cause, and archive does not announce requeue', async () => {

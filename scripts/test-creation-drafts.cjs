@@ -495,7 +495,8 @@ test('book excerpts queue a repairable illustrated plan with no stock or text ca
     assert.equal(writingCalls, 0);
     const legacyScenes = scenes.map(({ title, narration }) => ({ title, narration }));
     const [queued] = read();
-    write([{ ...queued, input: { ...queued.input, bookScenes: scenes, bookPlanVersion: undefined } }]);
+    assert.equal(queued.input.preserveBookExcerpt, true);
+    write([{ ...queued, input: { ...queued.input, preserveBookExcerpt: undefined, bookScenes: scenes, bookPlanVersion: undefined } }]);
     await drafts.processNextCreationDraft();
     const draft = read()[0];
     assert.equal(draft.status, 'APPROVED', draft.error);
@@ -636,7 +637,7 @@ test('one long book submission preserves every word, queues numbered parts once,
     const firstScene = Number(/covering scene (\d+) through/u.exec(body.prompt)?.[1]);
     const scenes = sections.map((section, index) => {
       const number = firstScene + index;
-      const narration = section.match(/[\p{L}\p{N}]+/gu).slice(0, 14).join(' ') + '.';
+    const narration = section.match(/[\p{L}\p{N}]+/gu).slice(0, 14).join(' ') + '.';
       return { title: 'Crossing scene ' + number, narration, motion: 'push', sectionNumber: number,
         visualPrompt: 'A hand-painted book illustration of scene ' + number + ' showing exactly what this spoken line describes: ' + narration };
     });
@@ -1067,4 +1068,28 @@ test('unknown model readiness and explicit engine failures are not presented as 
     };
     await assert.rejects(singing.prepareLocalSong({ lyrics: 'Lyrics', duration: 150, taskId: 'existing-song' }, async () => undefined), /out of memory/);
   } finally { os.totalmem = total; os.freemem = free; }
+});
+
+test('short complete book excerpts keep opening and ending verbatim while the writer supplies visuals', async () => {
+  const writer = require('../src/lib/writingModel');
+  const { writeBookAdaptation } = require('../src/lib/bookAdaptation');
+  const generate = writer.generateWritingModel;
+  const source = 'The bell rang. Nora opened the red gate before the rest of the village woke. She handed the soaked parcel to the baker. When they unwrapped it, the only thing inside was a little silver key.';
+  let calls = 0;
+  writer.generateWritingModel = async ({ prompt }) => {
+    calls++;
+    assert.match(prompt, /Approved narration:/);
+    return Response.json({ response: JSON.stringify({ scenes: [
+      { sceneIndex: 1, visualPrompt: 'Nora opens the red garden gate beside a small iron bell over the latch.', motion: 'push' },
+      { sceneIndex: 2, visualPrompt: 'Nora passes a wet brown-paper parcel to a baker in a white apron.', motion: 'push' },
+      { sceneIndex: 3, visualPrompt: 'A little silver key rests in the middle of opened wet paper on a counter.', motion: 'pull' },
+    ] }) });
+  };
+  try {
+    const beats = await writeBookAdaptation('The Silver Key', source, undefined, true);
+    assert.equal(calls, 1);
+    assert.equal(beats.map(beat => beat.narration).join(' '), source);
+    assert.match(beats[0].narration, /^The bell rang/);
+    assert.match(beats.at(-1).narration, /a little silver key\.$/);
+  } finally { writer.generateWritingModel = generate; }
 });

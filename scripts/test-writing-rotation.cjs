@@ -115,3 +115,67 @@ test('explicit local selection remains local and shared quota corruption fails c
   await router.generateWritingModel(prompt);assert.equal(entered,1);assert.equal(calls.length,0);
   save();fs.writeFileSync(privateFile('cloudflare-account-quota.json'),'not JSON');await assert.rejects(router.generateWritingModel(prompt),/quota state/);assert.equal(calls.length,0);
 });
+
+test('artwork and verification waits never wake because a text backup is ready, including old records', async () => {
+  const root=path.join(temporary,'storage','Phoenix Studio Review Files');fs.mkdirSync(root,{recursive:true});
+  const file=path.join(root,'creation-drafts.json');
+  const base={id:'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',requestKey:'saved-art',version:1,status:'QUEUED',
+    input:{creationType:'general'},scenes:[],createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),
+    nextAttemptAt:new Date(Date.now()+3600000).toISOString()};
+  for(const detail of [
+    {stage:"Cloudflare's daily Free allocation is exhausted. Book illustrations will wait for the UTC reset; saved artwork and narration are retained."},
+    {stage:"Cloudflare's daily Free allocation is waiting for reset. Saved book artwork and narration are retained.",writerQuotaWait:false},
+    {stage:'Scene saved',writerQuotaWait:true,wait:{step:'artwork',provider:'Cloudflare'}},
+    {stage:'Book illustrations will resume when the free Cloudflare allowance resets.',writerQuotaWait:false,wait:{step:'verification',provider:'Cloudflare'}}
+  ]) {
+    fs.writeFileSync(file,JSON.stringify([{...base,...detail}]));
+    assert.equal(router.isWriterQuotaWaiting({...base,...detail}),false);
+    assert.equal(await drafts.creationDraftWorkflowReady({waitingForMemory:false}),false);
+  }
+  fs.writeFileSync(file,JSON.stringify([{...base,stage:'Scene saved',wait:{step:'artwork',provider:'Cloudflare'},nextAttemptAt:new Date(Date.now()-1).toISOString()}]));
+  assert.equal(await drafts.creationDraftWorkflowReady({waitingForMemory:false}),true,'The saved scene resumes normally at its own deadline');
+  assert.equal(calls.length,0,'Eligibility never contacts a provider or starts a model');
+});
+
+test('persisted wait details keep the original deadline rather than resetting the clock', () => {
+  const savedNow=Date.now,now=Date.parse('2026-12-18T11:00:00Z');
+  try {
+    Date.now=()=>now;
+    const error=new groq.WritingWaitError('Artwork limit',60000,{step:'artwork',provider:'Cloudflare',reason:'quota',scene:3});
+    Date.now=()=>now+15000;
+    const wait=router.creationWaitDetails(error);
+    assert.equal(wait.nextAttemptAt,new Date(now+60000).toISOString());
+    assert.equal(wait.writerQuotaWait,false);
+    assert.deepEqual(JSON.parse(JSON.stringify(wait)).wait,{step:'artwork',provider:'Cloudflare',reason:'quota',scene:3});
+    assert.equal(router.creationWaitDetails(new groq.WritingQuotaWaitError('Writer limit',60000)).wait.reason,'quota');
+    assert.equal(router.creationWaitDetails({retryAfterMs:60000}).wait.reason,'resources');
+  } finally { Date.now=savedNow; }
+});
+
+test('provider reset information is distinct from an unknown retry delay', () => {
+  const {cloudflareWait,creationWaitLabel}=require('../src/lib/creationWait');
+  const now=Date.parse('2026-12-18T23:40:00Z'),at=Date.parse('2026-12-19T00:00:00Z'),deadline=new Date(at).toISOString();
+  assert.equal(cloudflareWait('artwork',at,now).resetAt,deadline);
+  assert.equal(cloudflareWait('verification',0,now).resetAt,undefined);
+  assert.equal(groq.groqQuotaResetAt(new Headers({'retry-after':'120'}),now),undefined);
+  assert.equal(groq.groqQuotaResetAt(new Headers({'x-ratelimit-remaining-tokens':'0','x-ratelimit-reset-tokens':'1m20s'}),now),new Date(now+80000).toISOString());
+  const label=creationWaitLabel({...cloudflareWait('artwork',at,now),scene:3},deadline,now);
+  assert.match(label,/Scene 3 saved.*Free quota used up.*Resets in 20 min at/);
+  assert.match(creationWaitLabel(cloudflareWait('verification',0,now),new Date(now+60000).toISOString(),now),/Scene check saved.*Checking again in 1 min/);
+  assert.doesNotMatch(creationWaitLabel({step:'writing',reason:'quota'},new Date(now+60000).toISOString(),now),/Resets/);
+  assert.match(creationWaitLabel({step:'artwork',reason:'quota',resetAt:deadline},new Date(at+60000).toISOString(),now),/Resets at.*Checking again in 21 min/);
+  assert.match(creationWaitLabel({step:'artwork'},deadline,at),/Checking availability/);
+  assert.equal(creationWaitLabel(undefined,'unknown',now),'');
+});
+
+test('Groq preserves the actual reported reset across a process-style reload', async () => {
+  save({provider:'groq',cloudflareFreePlanConfirmed:false});
+  global.fetch=async(url,init)=>{calls.push({url:String(url),init});return new Response('',{status:429,headers:{'retry-after':'30','x-ratelimit-remaining-requests':'0','x-ratelimit-reset-requests':'2m'}});};
+  let reset;
+  await assert.rejects(router.generateWritingModel(prompt),error=>{ reset=error.wait?.resetAt;return !!reset && error.retryAfterMs>=119900;});
+  await assert.rejects(router.generateWritingModel(prompt),error=>error.wait?.resetAt===reset);
+  assert.equal(calls.length,1);
+  const state=JSON.parse(fs.readFileSync(privateFile('groq-cooldown.json'),'utf8'));
+  assert.equal(state.resetAt,reset);
+  assert.doesNotMatch(JSON.stringify(state),/gsk_|fixture_token/);
+});

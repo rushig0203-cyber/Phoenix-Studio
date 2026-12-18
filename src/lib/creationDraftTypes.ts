@@ -1,4 +1,5 @@
 import type { GenerationInput } from "./generation";
+import type { CreationWait } from "./creationWait";
 import type { HostedSongOutput } from "./hostedSinging";
 import type { NewsIllustration } from "./newsVisualPolicy";
 import type { NarratedStill } from "./openStockCatalog";
@@ -26,6 +27,7 @@ export type CreationDraft = {
   updatedAt: string;
   error?: string;
   nextAttemptAt?: string;
+  wait?: CreationWait;
   writerQuotaWait?: boolean;
   leaseUntil?: number;
   leaseOwner?: string;

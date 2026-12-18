@@ -1,5 +1,6 @@
 import { WritingConfigurationError, WritingWaitError } from "./groqWriter";
 import { cloudflareDailyQuotaDelay, saveCloudflareDailyQuota } from "./providerQuota";
+import { cloudflareWait } from "./creationWait";
 import { readCloudflareWriterSettings, type WritingSettings } from "./writingSettings";
 
 const model = "@cf/google/gemma-4-26b-a4b-it";
@@ -85,7 +86,7 @@ export async function requestBookIllustrationVision(settings: WritingSettings, j
     throw new Error("Illustration checks need one small JPEG and a bounded review prompt.");
   }
   const wait = await cloudflareDailyQuotaDelay(settings);
-  if (wait > 0) throw new WritingWaitError("Book illustrations will resume when the free Cloudflare allowance resets.", wait);
+  if (wait > 0) throw new WritingWaitError("Book illustrations will resume when the free Cloudflare allowance resets.", wait, cloudflareWait("verification", Date.now() + wait));
 
   const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${settings.accountId}/ai/run/${model}`, {
     method: "POST", headers: { Authorization: `Bearer ${settings.apiKey}`, "Content-Type": "application/json" },
@@ -113,9 +114,9 @@ export async function requestBookIllustrationVision(settings: WritingSettings, j
     if (code === 3036) {
       const reset = Math.max(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + 1), now + delay);
       await saveCloudflareDailyQuota(settings, reset);
-      throw new WritingWaitError("Book illustrations will resume when the free Cloudflare allowance resets.", Math.min(day, reset - now));
+      throw new WritingWaitError("Book illustrations will resume when the free Cloudflare allowance resets.", Math.min(day, reset - now), cloudflareWait("verification", reset, now));
     }
-    throw new WritingWaitError("Cloudflare is busy checking book illustrations. The saved scene is retained.", delay);
+    throw new WritingWaitError("Cloudflare is busy checking book illustrations. The saved scene is retained.", delay, cloudflareWait("verification"));
   }
   const choice = data?.result?.choices?.[0] ?? data?.choices?.[0];
   const content = choice?.message?.content ?? data?.result?.response;

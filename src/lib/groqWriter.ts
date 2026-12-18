@@ -4,6 +4,7 @@ import path from "node:path";
 import { withFileLock } from "./fileLock";
 import { writeAtomicJson } from "./atomicJson";
 import { providerQuotaDelay } from "./providerQuota";
+import type { CreationWait } from "./creationWait";
 import { WRITING_GROQ_MODEL, type WritingSettings } from "./writingSettings";
 import type { LocalGenerateBody } from "./localModelSession";
 
@@ -16,7 +17,11 @@ export class WritingConfigurationError extends Error {
 }
 export class WritingWaitError extends Error {
   readonly code = "PHOENIX_WRITER_WAIT";
-  constructor(message: string, readonly retryAfterMs: number) { super(message); }
+  readonly retryAt: number;
+  constructor(message: string, readonly retryAfterMs: number, readonly wait?: CreationWait) {
+    super(message);
+    this.retryAt = Date.now() + retryAfterMs;
+  }
 }
 export class WritingQuotaWaitError extends WritingWaitError {}
 export class WritingOutputValidationError extends Error {
@@ -107,13 +112,19 @@ export async function probeGroqWriter(settings: WritingSettings): Promise<{ stat
   } catch { return { state: "offline", detail: "Could not confirm Groq connectivity. Check the internet connection and try again. No local model was loaded." }; }
 }
 
-type Cooldown = { identity: string; until: number };
+type Cooldown = { identity: string; until: number; resetAt?: string };
 type RateWindow = { identity: string; tokens?: number; tokensUntil?: number; requests?: number; requestsUntil?: number };
 function resetDuration(value: string | null) {
   if (!value || !/^(?:\d+(?:\.\d+)?(?:ms|s|m|h|d))+$/.test(value)) return undefined;
   const units: Record<string, number> = { ms: 1, s: 1000, m: 60000, h: 3600000, d: 86400000 };
   const delay = [...value.matchAll(/(\d+(?:\.\d+)?)(ms|s|m|h|d)/g)].reduce((sum, match) => sum + Number(match[1]) * units[match[2]], 0);
   return Number.isFinite(delay) && delay > 0 ? Math.min(86400000, delay) : undefined;
+}
+/** A retry header alone is a check deadline, not a promised quota reset. */
+export function groqQuotaResetAt(headers: Headers, now = Date.now()) {
+  const resets = ["requests", "tokens"].filter(kind => headers.get(`x-ratelimit-remaining-${kind}`) === "0")
+    .map(kind => resetDuration(headers.get(`x-ratelimit-reset-${kind}`))).filter((value): value is number => !!value);
+  return resets.length ? new Date(now + Math.max(...resets)).toISOString() : undefined;
 }
 export function groqRateWindow(headers: Headers, identity: string, now = Date.now()): RateWindow {
   const result: RateWindow = { identity };
@@ -181,7 +192,7 @@ export async function generateGroqText(settings: WritingSettings, body: LocalGen
       let cooldown: Cooldown | undefined;
       try { cooldown = JSON.parse(await fs.readFile(privatePath("groq-cooldown.json"), "utf8")); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new Error("Groq retry state could not be read. Check local storage; no request was sent."); }
-      if (cooldown?.identity === identity && Number.isFinite(cooldown.until) && cooldown.until > Date.now()) throw new WritingQuotaWaitError("Waiting for Groq's free-plan quota to reset. Saved work is retained; no local or paid fallback is used.", Math.min(86_400_000, cooldown.until - Date.now()));
+      if (cooldown?.identity === identity && Number.isFinite(cooldown.until) && cooldown.until > Date.now()) throw new WritingQuotaWaitError("Waiting for Groq's free-plan quota to reset. Saved work is retained; no local or paid fallback is used.", Math.min(86_400_000, cooldown.until - Date.now()), { step: "writing", provider: "Groq", reason: "quota", resetAt: Number.isFinite(Date.parse(cooldown.resetAt || "")) ? cooldown.resetAt : undefined });
       // Use provider-reported remaining capacity before sending the next stage.
       // This is conservative pacing, not a tokenizer or a promise of available quota.
       let rateWindow: RateWindow | undefined;
@@ -190,8 +201,9 @@ export async function generateGroqText(settings: WritingSettings, body: LocalGen
       const estimatedTokens = Math.ceil(Buffer.byteLength(JSON.stringify(payload.messages), "utf8") / 3) + payload.max_completion_tokens + 64;
       const pacing = rateWindow?.identity === identity ? groqPacingDelay(rateWindow, estimatedTokens) : 0;
       if (pacing) {
-        await writeAtomicJson(privatePath("groq-cooldown.json"), { identity, until: Date.now() + pacing });
-        throw new WritingQuotaWaitError("Pacing Groq writing to its reported free-plan quota. Saved work will resume at the next automatic check; no local or paid fallback is used.", pacing);
+        const resetAt = new Date(Date.now() + pacing - 1000).toISOString();
+        await writeAtomicJson(privatePath("groq-cooldown.json"), { identity, until: Date.now() + pacing, resetAt });
+        throw new WritingQuotaWaitError("Pacing Groq writing to its reported free-plan quota. Saved work will resume at the next automatic check; no local or paid fallback is used.", pacing, { step: "writing", provider: "Groq", reason: "rate-limit", resetAt });
       }
       let response: Response;
       try {
@@ -202,9 +214,10 @@ export async function generateGroqText(settings: WritingSettings, body: LocalGen
       } catch { options.signal?.throwIfAborted(); throw new Error("Groq writing was interrupted or timed out. Saved work is retained; no local model or paid fallback was started."); }
       if (response.status === 429) {
         const retryAfterMs = groqRetryDelay(response.headers);
+        const resetAt = groqQuotaResetAt(response.headers);
         await response.body?.cancel().catch(() => undefined);
-        await writeAtomicJson(privatePath("groq-cooldown.json"), { identity, until: Date.now() + retryAfterMs });
-        throw new WritingQuotaWaitError("Groq's free-plan limit was reached. Waiting for quota; saved work is retained and no other provider is used.", retryAfterMs);
+        await writeAtomicJson(privatePath("groq-cooldown.json"), { identity, until: Date.now() + retryAfterMs, resetAt });
+        throw new WritingQuotaWaitError("Groq's free-plan limit was reached. Waiting for quota; saved work is retained and no other provider is used.", retryAfterMs, { step: "writing", provider: "Groq", reason: "quota", resetAt });
       }
       if (!response.ok) throw await groqResponseError(response);
       const remaining = groqRateWindow(response.headers, identity);

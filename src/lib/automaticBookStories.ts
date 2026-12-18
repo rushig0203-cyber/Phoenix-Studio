@@ -1,4 +1,5 @@
 import type { BookScene } from "./bookAdaptation";
+import { directBookScenes } from "./bookPerformance";
 
 export type AutomaticBookStory = {
   id: string;
@@ -19,11 +20,11 @@ const stories: AutomaticBookStory[] = [{
   sourceUrl: "https://read.gov/aesop/012.html",
   artwork: ["crow-pitcher-1.jpg", "crow-pitcher-2.jpg", "crow-pitcher-3.jpg", "crow-pitcher-4.jpg", "crow-pitcher-5.jpg"],
   scenes: [
-    { title: "Water beyond reach", narration: "A thirsty crow found a clay pitcher beneath an olive tree. A little water waited at the bottom, too far down for its beak to reach.", visualPrompt: "One blue-black crow inspects a tall ochre clay pitcher beneath an olive tree. A small amount of water is deep inside; the complete bird and pitcher stand on dry golden ground.", motion: "push" },
-    { title: "A small idea", narration: "The crow looked around instead of giving up. On the dry ground, it noticed some smooth pebbles and picked one up.", visualPrompt: "The same blue-black crow bends down to pick up one small grey pebble with its beak. The ochre pitcher stands behind it with a deep, nearly empty opening.", motion: "pan-left" },
-    { title: "The first pebble", narration: "It carried the pebble to the pitcher and dropped it inside. The stone sank into the water, taking up a little of the space below.", visualPrompt: "The crow balances on the rim of the tall ochre pitcher and releases one grey pebble into its deep opening. The falling pebble is distinct below the open beak.", motion: "push" },
-    { title: "Little by little", narration: "The crow brought more pebbles, one after another. As the stones gathered at the bottom, the water rose closer and closer to the rim.", visualPrompt: "An elevated close view shows many grey pebbles under clear, raised water in the same terracotta pitcher. Beside it, the crow holds another pebble in its beak.", motion: "pull" },
-    { title: "A well-earned drink", narration: "At last, the crow could reach the water and take a long drink. Patient work and a clever idea had turned a few small stones into a solution.", visualPrompt: "The crow finally drinks from the pitcher, its beak touching ripples in water now almost level with the rim. Pebbles are visible beneath the water in the warm olive grove.", motion: "pull" },
+    { title: "Water beyond reach", narration: "A thirsty crow found water in a pitcher, just beyond its reach.", visualPrompt: "One blue-black crow inspects a tall ochre clay pitcher beneath an olive tree. A small amount of water is deep inside; the complete bird and pitcher stand on dry golden ground.", motion: "push" },
+    { title: "A small idea", narration: "It spotted pebbles on the ground and gripped one with its beak.", visualPrompt: "The same blue-black crow bends down to pick up one small grey pebble with its beak. The ochre pitcher stands behind it with a deep, nearly empty opening.", motion: "pan-left" },
+    { title: "The first pebble", narration: "The crow hopped to the rim and dropped the pebble inside.", visualPrompt: "The crow balances on the rim of the tall ochre pitcher and releases one grey pebble into its deep opening. The falling pebble is distinct below the open beak.", motion: "push" },
+    { title: "Little by little", narration: "More pebbles followed, and the water rose closer to the top.", visualPrompt: "An elevated close view shows many grey pebbles under clear, raised water in the same terracotta pitcher. Beside it, the crow holds another pebble in its beak.", motion: "pull" },
+    { title: "A well-earned drink", narration: "Now its beak could reach the water. The crow drank.", visualPrompt: "The crow finally drinks from the pitcher, its beak touching ripples in water now almost level with the rim. Pebbles are visible beneath the water in the warm olive grove.", motion: "pull" },
   ],
 }, {
   id: "lion-mouse",
@@ -84,7 +85,9 @@ const stories: AutomaticBookStory[] = [{
 }];
 
 function copy(story: AutomaticBookStory): AutomaticBookStory {
-  return { ...story, artwork: [...story.artwork], motionClips: story.motionClips && [...story.motionClips], scenes: story.scenes.map(scene => ({ ...scene })) };
+  const scenes = story.scenes.map(scene => ({ ...scene }));
+  return { ...story, artwork: [...story.artwork], motionClips: story.motionClips && [...story.motionClips],
+    scenes: story.id === "crow-pitcher" ? directBookScenes(scenes) : scenes };
 }
 
 export function automaticBookStory(id: string): AutomaticBookStory | undefined {

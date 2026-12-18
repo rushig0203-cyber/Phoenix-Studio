@@ -95,7 +95,7 @@ function nodes(node, predicate, result = []) {
 function harness(t) {
   const previous = { fetch: global.fetch, window: global.window, document: global.document, setTimeout: global.setTimeout, clearTimeout: global.clearTimeout };
   let position = 0, dirty = true, pending = [], tree, timerId = 0, mode = 'ready', stateWrites = 0;
-  let sourceJobs = [], drafts = [];
+  let sourceJobs = [], drafts = [], generations = [];
   const hooks = [], timers = new Map(), listeners = new Map(), requests = [], pendingRequests = [], scrolls = [];
   const savedVideo = { id: 'fixture-video', title: 'Saved video', status: 'READY' };
   let videos = [savedVideo];
@@ -109,6 +109,7 @@ function harness(t) {
     async event(name) { listeners.get(name)?.(); await h.flush(); },
     setMode(value) { mode = value; },
     setJobs(jobs, preparation = []) { sourceJobs = jobs; drafts = preparation; },
+    setGenerations(jobs) { generations = jobs; },
     setFiles(value) { videos = value; },
     button(label) { return nodes(tree, node => typeof node.props?.onClick === 'function' && text(node) === label)[0]; },
     filter(label) {
@@ -128,7 +129,7 @@ function harness(t) {
     requests.push({ url, ...init });
     if (mode === 'pending') return new Promise((resolve, reject) => pendingRequests.push({ resolve, reject }));
     if (mode === 'offline') throw new TypeError('Failed to fetch');
-    return Response.json(url === '/api/review-files' ? videos : url === '/api/source-processing?statusOnly=1' ? { jobs: sourceJobs } : url === '/api/creation-drafts' ? drafts : url === '/api/studio-health' ? { worker: { state: 'healthy' }, resources: {} } : []);
+    return Response.json(url === '/api/review-files' ? videos : url === '/api/source-processing?statusOnly=1' ? { jobs: sourceJobs } : url === '/api/generations' ? generations : url === '/api/creation-drafts' ? drafts : url === '/api/studio-health' ? { worker: { state: 'healthy' }, resources: {} } : []);
   };
   t.after(() => { h.unmount(); Object.assign(global, previous); currentHarness = undefined; });
   return h;
@@ -188,6 +189,19 @@ test('initial loading is visible and unmount abort cannot update state, show off
 
 const source = (id, status, day = 1) => ({ id, title: `Video ${id}`, status, progress: status === 'COMPLETED' ? 100 : 10, stage: status, createdAt: `2026-10-${String(day).padStart(2, '0')}T00:00:00Z` });
 const preparation = (id, status) => ({ id, status, createdAt: '2026-10-01T00:00:00Z', input: { topic: id, duration: 75, aspect: '9:16' }, stage: status });
+
+test('render rows retain provider reset and next-check information from the server snapshot', async t => {
+  const h=harness(t); global.window.location.hash='#jobs';
+  const future=new Date(Date.now()+600000).toISOString();
+  const job={id:'waiting-scene',status:'QUEUED',project:{title:'The crow'},progress:45,retryCount:0,createdAt:new Date().toISOString(),
+    stage:'Artwork limit',nextAttemptAt:future,wait:{step:'artwork',provider:'Cloudflare',scene:3,reason:'quota',resetAt:future}};
+  h.setGenerations([job]);await h.flush();
+  const label=nodes(h.tree,node=>node.props?.['data-job-wait'])[0];
+  assert.match(text(label),/Scene 3 saved.*Free quota used up.*Resets in 10 min/);
+  assert.doesNotMatch(h.text,/Waiting for the local worker/);
+  h.setGenerations([{...job,wait:{...job.wait,resetAt:undefined}}]);await h.event('focus');
+  assert.match(text(nodes(h.tree,node=>node.props?.['data-job-wait'])[0]),/Checking again in 10 min/);
+});
 test('one status filter counts and selects preparations as well as renders, with no old failures in Active', async t => {
   const h = harness(t);
   global.window.location.hash = '#jobs';

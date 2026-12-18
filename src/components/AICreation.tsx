@@ -165,8 +165,10 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
           ? `${partCount} book parts queued. Part 1 will open for review when ready.`
           : "Book video queued. The finished video will open for review.";
         onStarted(message, data.draftIds[0]);
+      } else if (fromNews) {
+        onStarted("News video queued. The finished report will open for review.", data.draftIds[0]);
       } else {
-        onStarted(fromNews ? "News video queued. Follow progress in Jobs." : data?.count === 10 ? "10 videos queued. Follow progress in Jobs." : "Video queued. Follow progress in Jobs.");
+        onStarted(data?.count === 10 ? "10 videos queued. Follow progress in Jobs." : "Video queued. Follow progress in Jobs.");
         onClose();
       }
     } catch (cause) {
@@ -240,7 +242,7 @@ export default function AICreation({ onClose, onStarted, initialKind = "General 
             <p className="text-xs text-muted-foreground">Paste up to {bookExcerptLimit} characters. Longer stories become numbered videos with illustrated scenes and timed narration.</p>
             <details className="text-xs text-muted-foreground">
               <summary className="cursor-pointer">How your excerpt is used</summary>
-              <p className="mt-2">Your configured writing providers receive the title and excerpt. Your Cloudflare Workers AI Free account receives scene descriptions and generated reference art.</p>
+              <p className="mt-2">Your configured writing providers receive the title and excerpt. Cloudflare creates reference art. When needed, the public free Wan service receives generated art and the scene’s action description to animate it.</p>
             </details>
           </details>
           {bookExcerptTooLong ? <p role="status" className="text-sm font-medium">{excerptSizeError}</p> : null}

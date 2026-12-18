@@ -8,6 +8,7 @@ import { WRITING_CLOUDFLARE_MODEL, type WritingSettings } from "./writingSetting
 import type { LocalGenerateBody } from "./localModelSession";
 import { WritingConfigurationError, WritingWaitError, WritingQuotaWaitError, WritingOutputValidationError } from "./groqWriter";
 import { cloudflareDailyQuotaDelay, providerQuotaDelay, saveCloudflareDailyQuota } from "./providerQuota";
+import { cloudflareWait } from "./creationWait";
 
 const api = "https://api.cloudflare.com/client/v4/";
 const privatePath = (name: string) => path.join(process.cwd(), "storage", "private", name);
@@ -115,8 +116,9 @@ export async function generateCloudflareText(settings: WritingSettings, body: Lo
       let cooldown: Cooldown | undefined;
       try { cooldown = JSON.parse(await fs.readFile(privatePath("cloudflare-writer-cooldown.json"), "utf8")); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new Error("Cloudflare retry state could not be read. Check local storage; no request was sent."); }
-      const quotaDelay = Math.max(cooldown?.identity === keyId && Number.isFinite(cooldown.until) ? cooldown.until - Date.now() : 0, await cloudflareDailyQuotaDelay(settings));
-      if (quotaDelay > 0) throw new WritingQuotaWaitError("Waiting for Cloudflare Workers AI quota or capacity. Saved work is retained; no local or paid fallback is used.", Math.min(86_400_000, quotaDelay));
+      const dailyDelay = await cloudflareDailyQuotaDelay(settings);
+      const quotaDelay = Math.max(cooldown?.identity === keyId && Number.isFinite(cooldown.until) ? cooldown.until - Date.now() : 0, dailyDelay);
+      if (quotaDelay > 0) throw new WritingQuotaWaitError("Waiting for Cloudflare Workers AI quota or capacity. Saved work is retained; no local or paid fallback is used.", Math.min(86_400_000, quotaDelay), cloudflareWait("writing", Date.now() + dailyDelay));
       const timeout = Math.max(1000, Math.min(240_000, options.timeoutMs ?? 90_000));
       const deadline = Date.now() + timeout;
       const signal = AbortSignal.any([AbortSignal.timeout(timeout), ...(options.signal ? [options.signal] : [])]);
@@ -160,7 +162,7 @@ export async function generateCloudflareText(settings: WritingSettings, body: Lo
         if (code === 3036 || code === "3036") await saveCloudflareDailyQuota(settings, until);
         throw new WritingQuotaWaitError(code === 3036 || code === "3036"
           ? "Cloudflare's daily Free allocation is exhausted. Waiting until the next UTC reset; saved work is retained and no other provider is used."
-          : "Cloudflare Workers AI is temporarily rate-limited or out of capacity. Waiting before retry; saved work is retained and no other provider is used.", Math.min(86_400_000, Math.max(5_000, until - Date.now())));
+          : "Cloudflare Workers AI is temporarily rate-limited or out of capacity. Waiting before retry; saved work is retained and no other provider is used.", Math.min(86_400_000, Math.max(5_000, until - Date.now())), cloudflareWait("writing", Number(code) === 3036 ? until : 0));
       }
       if (!response.ok) throw httpError(response.status, await errorCode(response));
       const data = await boundedJson(response) as { success?: boolean; result?: { response?: unknown } };

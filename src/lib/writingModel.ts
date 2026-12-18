@@ -5,6 +5,7 @@ import { readWritingSettings, readVideoAnalysisSettings, readCloudflareWriterSet
 import { generateGroqText, groqWriterQuotaDelay, WritingConfigurationError, WritingWaitError, WritingQuotaWaitError } from "./groqWriter";
 import { generateCloudflareText, cloudflareWriterQuotaDelay } from "./cloudflareWriter";
 import { HeavyWorkWaitError } from "./renderResources";
+import type { CreationWait } from "./creationWait";
 
 type SessionOptions = { model?: string; baseUrl?: string; signal?: AbortSignal; expectedIdentity?: string };
 const context = new AsyncLocalStorage<{ settings: WritingSettings; backup?: WritingSettings; signal?: AbortSignal; closed: boolean }>();
@@ -31,11 +32,27 @@ export async function writingQuotaDelay() {
   const candidates = [settings, backupWriter(settings)].filter((item): item is WritingSettings => !!item);
   return Math.min(...await Promise.all(candidates.map(item => item.provider === "groq" ? groqWriterQuotaDelay(item) : cloudflareWriterQuotaDelay(item))));
 }
-type QuotaWaitingJob = { status: string; stage: string; writerQuotaWait?: boolean; archivedAt?: string; nextAttemptAt?: string };
-export const isWriterQuotaWaiting = (job: QuotaWaitingJob) => !job.archivedAt && job.status === "QUEUED" && (job.writerQuotaWait === true
-  || /^(?:Waiting for (?:Groq's free-plan quota|Cloudflare Workers AI quota)|Groq's free-plan limit|Pacing Groq writing|Cloudflare's daily Free allocation|Cloudflare Workers AI is temporarily rate-limited|Both configured free writers are quota-limited)/.test(job.stage));
+type QuotaWaitingJob = { status: string; stage: string; writerQuotaWait?: boolean; wait?: CreationWait; archivedAt?: string; nextAttemptAt?: string };
+export function isWriterQuotaWaiting(job: QuotaWaitingJob) {
+  if (job.archivedAt || job.status !== "QUEUED" || job.writerQuotaWait === false) return false;
+  if (job.wait) return job.wait.step === "writing" && job.writerQuotaWait === true;
+  // Older illustration jobs share a Cloudflare message prefix with text requests.
+  // A text backup cannot wake the illustration, scene check or singing step.
+  if (/\b(?:illustrations?|artwork|animation|painting|singing|scene checks?)\b/i.test(job.stage)) return false;
+  return job.writerQuotaWait === true || /^(?:Waiting for (?:Groq's free-plan quota|Cloudflare Workers AI quota)|Groq's free-plan limit|Pacing Groq writing|Cloudflare's daily Free allocation is exhausted\. Waiting until the next UTC reset|Cloudflare Workers AI is temporarily rate-limited|Both configured free writers are quota-limited)/.test(job.stage);
+}
 export async function writerQuotaBackupReady(jobs: QuotaWaitingJob[]) {
-  return jobs.some(job => isWriterQuotaWaiting(job) && Date.parse(job.nextAttemptAt || "") > Date.now()) && await writingQuotaDelay() === 0;
+  return jobs.some(job => isWriterQuotaWaiting(job) && Date.parse(job.nextAttemptAt || "") > Date.now())
+    && readWritingSettings().provider !== "ollama" && await writingQuotaDelay() === 0;
+}
+export function creationWaitDetails(error: { retryAfterMs: number }, fallback?: CreationWait) {
+  const writerQuotaWait = error instanceof WritingQuotaWaitError;
+  const detail: CreationWait = (error instanceof WritingWaitError && error.wait) || fallback
+    || { step: writerQuotaWait ? "writing" : error instanceof WritingWaitError ? "retry" : "resources" };
+  const wait: CreationWait = { ...detail, reason: detail.reason || (writerQuotaWait ? "quota"
+    : detail.step === "resources" ? "resources" : detail.step === "singing" ? "quota" : "retry") };
+  const at = error instanceof WritingWaitError ? error.retryAt : Date.now() + error.retryAfterMs;
+  return { writerQuotaWait, wait, nextAttemptAt: new Date(at).toISOString() };
 }
 export function isWritingWaitError(error: unknown): error is { message: string; retryAfterMs: number } {
   return isLocalModelResourceWaitError(error) || error instanceof WritingWaitError || error instanceof HeavyWorkWaitError;
@@ -93,5 +110,7 @@ export async function generateWritingModel(body: LocalGenerateBody, options: { t
     }
   }
   if (waits.length === 1) throw waits[0];
-  throw new WritingQuotaWaitError("Both configured free writers are quota-limited. Lumina will resume saved work at the earliest reset; no paid provider or local model was started.", Math.min(...waits.map(wait => wait.retryAfterMs)));
+  const first = waits.reduce((a, b) => a.retryAt <= b.retryAt ? a : b);
+  throw new WritingQuotaWaitError("Both configured free writers are quota-limited. Saved work will be checked automatically.", Math.max(0, first.retryAt - Date.now()),
+    { ...first.wait, step: "writing", provider: "Groq and Cloudflare" });
 }

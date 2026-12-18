@@ -56,6 +56,12 @@ jobs:
           src/lib/stockProviders.ts src/lib/openStockCatalog.ts
           src/lib/generation.ts src/lib/newsPresentation.ts
           src/lib/voiceStudio.ts src/lib/kidsRenderer.ts
+          src/lib/storySound.ts src/lib/creationWait.ts
+          src/lib/bookAdaptation.ts src/lib/automaticBookStories.ts src/lib/bookPerformance.ts
+          src/lib/bookActionFrames.ts src/lib/pitcherAnimation.ts src/lib/bookPictures.ts
+          src/lib/bookMotionPreparation.ts src/lib/generatedScene.ts src/lib/hostedBookAction.ts
+          src/lib/bookIllustrationProvider.ts src/lib/bookVisualVerification.ts
+          src/lib/newsAction.ts src/lib/newsIllustrationArt.ts
           src/lib/localSinging.ts src/lib/hostedSinging.ts src/lib/songAudio.ts
           src/lib/songWriting.ts src/lib/krishnaStory.ts src/lib/creationIntent.ts src/lib/creativeDirection.ts
           src/lib/reviewPoster.ts src/lib/reviewPosterPolicy.ts src/lib/creationRecommendations.ts src/lib/creationDrafts.ts
@@ -120,9 +126,17 @@ jobs:
         run: python scripts/test-renderer-local-voice.py
       - name: Verify real offline Windows speech and measured subtitle events
         run: |
-          python -m pip install --disable-pip-version-check --no-input edge-tts==7.2.7 Pillow==11.3.0
+          python -m pip install --disable-pip-version-check --no-input edge-tts==7.2.7 Pillow==11.3.0 numpy==2.2.6
           if ($LASTEXITCODE -ne 0) { throw 'Speech-event test dependency could not install' }
           python scripts/verify-offline-stock-voice.py
+      - name: Verify complete-thought speech plans and preserved internal pauses
+        run: python -B scripts/test-synthesize-voicestudio.py
+      - name: Verify source-backed news action frames
+        run: python -B scripts/test-renderer-news-action.py
+      - name: Verify a complete animated book with real offline speech, music and captions
+        env:
+          PHOENIX_BOOK_PROOF_DIR: ${{ runner.temp }}/phoenix-book-action-${{ github.run_id }}-${{ github.run_attempt }}
+        run: node --max-old-space-size=256 scripts/verify-book-action-output.cjs
       - name: Verify news renderer refuses unapproved supplemental stock without models or providers
         run: python -B scripts/test-renderer-news-policy.py
       - name: Verify subtitle placement uses the actual decoded picture size
@@ -169,6 +183,9 @@ jobs:
           scripts/test-instagram-hashtag-activity.cjs
           scripts/test-instagram-story-ideas.cjs
           scripts/test-kids-speech-timing.cjs
+          scripts/test-book-performance.cjs
+          scripts/test-hosted-book-action.cjs
+          scripts/test-generated-scenes.cjs
           scripts/test-voicestudio.cjs
           scripts/test-local-model-session.cjs
           scripts/test-narration-timing.cjs
@@ -227,6 +244,7 @@ jobs:
           scripts/test-unavailable-stock-queries.cjs
           scripts/test-creation-drafts.cjs
           scripts/test-news-research.cjs
+          scripts/test-news-actions.cjs
           scripts/test-news-presentation.cjs
           scripts/test-news-visuals.cjs
           scripts/test-news-illustrations.cjs
@@ -336,11 +354,14 @@ jobs:
           PHOENIX_QUALITY_PROOF_DIR: ${{ runner.temp }}/phoenix-public-quality-${{ github.run_id }}-${{ github.run_attempt }}
           PHOENIX_NEWS_PROOF_DIR: ${{ runner.temp }}/phoenix-news-quality-${{ github.run_id }}-${{ github.run_attempt }}
           PHOENIX_UI_PROOF_DIR: ${{ runner.temp }}/phoenix-studio-ui-${{ github.run_id }}-${{ github.run_attempt }}
+          PHOENIX_BOOK_PROOF_DIR: ${{ runner.temp }}/phoenix-book-action-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           $tag = "phoenix-build-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           $uiAssets = @(Get-ChildItem -LiteralPath $env:PHOENIX_UI_PROOF_DIR -Filter 'studio-*.png' -File | ForEach-Object FullName)
           if ($uiAssets.Count -lt 7) { throw 'Verified studio screenshots are missing' }
           $natureProof = Join-Path $env:RUNNER_TEMP "phoenix-nature-mini-doc-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           Copy-Item -LiteralPath (Join-Path $natureProof 'final.mp4') -Destination (Join-Path $natureProof 'nature-mini-doc.mp4')
-          gh release create $tag "$env:PHOENIX_ARTIFACT_DIR/phoenix-build.tar.gz" "$env:PHOENIX_ARTIFACT_DIR/phoenix-build-manifest.json" "$env:PHOENIX_QUALITY_PROOF_DIR/coherent-reel.mp4" "$env:PHOENIX_QUALITY_PROOF_DIR/after.jpg" "$env:PHOENIX_QUALITY_PROOF_DIR/proof.json" "$env:PHOENIX_NEWS_PROOF_DIR/news-illustrations.mp4" "$env:PHOENIX_NEWS_PROOF_DIR/news-illustrations.jpg" "$env:PHOENIX_NEWS_PROOF_DIR/news-illustrations-proof.json" "$env:PHOENIX_UI_PROOF_DIR/studio-ui-proof.json" (Join-Path $natureProof 'nature-mini-doc.mp4') @uiAssets --draft --target $env:GITHUB_SHA --title "Phoenix verified Windows build $env:GITHUB_RUN_ID" --notes "Temporary verified installation bundle, public-footage reel and narrated nature mini-doc, original illustrated-news proof and synthetic studio screenshots from exact commit $env:GITHUB_SHA. No credentials, owner files, downloaded originals or models are included. This draft is not published."
+          $bookAssets = @('book-action.mp4', 'book-action-frames.jpg', 'book-action-captions.srt', 'book-action-proof.json') | ForEach-Object { Join-Path $env:PHOENIX_BOOK_PROOF_DIR $_ }
+          foreach ($bookAsset in $bookAssets) { if (-not (Test-Path -LiteralPath $bookAsset)) { throw 'Verified book evidence is missing' } }
+          gh release create $tag "$env:PHOENIX_ARTIFACT_DIR/phoenix-build.tar.gz" "$env:PHOENIX_ARTIFACT_DIR/phoenix-build-manifest.json" "$env:PHOENIX_QUALITY_PROOF_DIR/coherent-reel.mp4" "$env:PHOENIX_QUALITY_PROOF_DIR/after.jpg" "$env:PHOENIX_QUALITY_PROOF_DIR/proof.json" "$env:PHOENIX_NEWS_PROOF_DIR/news-illustrations.mp4" "$env:PHOENIX_NEWS_PROOF_DIR/news-illustrations.jpg" "$env:PHOENIX_NEWS_PROOF_DIR/news-illustrations-proof.json" "$env:PHOENIX_UI_PROOF_DIR/studio-ui-proof.json" (Join-Path $natureProof 'nature-mini-doc.mp4') @bookAssets @uiAssets --draft --target $env:GITHUB_SHA --title "Phoenix verified Windows build $env:GITHUB_RUN_ID" --notes "Temporary verified installation bundle, public-footage reel, narrated nature mini-doc, original animated book proof, illustrated-news proof and synthetic studio screenshots from exact commit $env:GITHUB_SHA. No credentials, owner files, downloaded originals or models are included. This draft is not published."
           if ($LASTEXITCODE -ne 0) { throw 'Could not save the verified installation bundle' }

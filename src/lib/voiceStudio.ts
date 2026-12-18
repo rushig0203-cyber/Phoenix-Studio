@@ -39,7 +39,8 @@ export function voiceStudioCues(value: unknown, captions: string[], sourceSecond
 }
 
 /** Runs only the installed CPU engine; no Electron window, API server or model download. */
-export async function synthesizeVoiceStudio(captions: string[], output: string, language?: string) {
+export async function synthesizeVoiceStudio(captions: string[], output: string, language?: string,
+  delivery?: { phraseSizes: number[]; voice: "M1" | "F2" }) {
   let raw: string;
   try { raw = await fs.readFile(path.join(process.cwd(), "storage", "voicestudio.json"), "utf8"); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
@@ -52,7 +53,7 @@ export async function synthesizeVoiceStudio(captions: string[], output: string, 
   const plan = path.join(directory, "voicestudio-plan.json");
   const timing = path.join(directory, "voicestudio-timing.json");
   const lang = /[\u0900-\u097f]/u.test(captions.join(" ")) || /^(?:hi|hindi)(?:-|$)/i.test(language || "") ? "hi" : "en";
-  await fs.writeFile(plan, JSON.stringify({ version: 1, captions, language: lang }), "utf8");
+  await fs.writeFile(plan, JSON.stringify({ version: delivery ? 2 : 1, captions, language: lang, ...delivery }), "utf8");
   await fs.rm(timing, { force: true });
   await new Promise<void>((resolve, reject) => {
     const child = spawn(settings.python, [path.join(process.cwd(), "scripts", "synthesize-voicestudio.py"),
@@ -83,5 +84,9 @@ export async function synthesizeVoiceStudio(captions: string[], output: string, 
   if (saved.length > 128 * 1024) throw new Error("VoiceStudio phrase timing is too large.");
   const result = JSON.parse(saved);
   const cues = voiceStudioCues(result, captions, result.seconds);
-  return { cues, seconds: result.seconds as number, voice: "Supertonic-3 M1" };
+  if (delivery && (result.voice !== delivery.voice || result.language !== lang || result.phraseCount !== delivery.phraseSizes.length)) {
+    throw new Error("VoiceStudio returned a different voice, language or utterance plan.");
+  }
+  return { cues, seconds: result.seconds as number, voice: "Supertonic-3 " + (delivery?.voice || "M1"),
+    splitCaptions: Boolean(delivery?.phraseSizes.some(count => count > 1)) };
 }

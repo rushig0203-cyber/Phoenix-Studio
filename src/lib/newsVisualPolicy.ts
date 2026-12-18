@@ -5,7 +5,7 @@ import type { StockBeat, StockShot } from "./stockStoryboard";
 export const NEWS_STOCK_VISUAL_POLICY = "context-only-no-supplement-v1";
 export const NEWS_MIXED_VISUAL_POLICY = "context-stock-or-editorial-2d-v2";
 export const NEWS_PAINTED_VISUAL_POLICY = "painted-editorial-motion-v1";
-export const NEWS_LAYER_PROTOCOL = "fixed-camera-sprite-v1";
+export const NEWS_LAYER_PROTOCOL = "illustrated-action-v1";
 export const MAX_PAINTED_NEWS_SCENES = 6;
 export const NEWS_VISUAL_DISCLOSURE = "Visuals are illustrative.";
 export function hasNewsVisualDisclosure(script: string) {
