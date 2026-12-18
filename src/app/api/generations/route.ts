@@ -241,7 +241,7 @@ export async function POST(request: Request) {
         episodeBeat: episode.beat,
       }));
     } else {
-      inputs = [{ ...common, topic: research ? `Explain this report neutrally: ${research.title}` : baseTopic }];
+      inputs = [{ ...common, topic: research ? research.title : baseTopic }];
     }
 
     // Both modes use the durable planner. Normal creation proceeds to rendering

@@ -27,7 +27,7 @@ index 8c90c58..a3df813 100644
  
      raise HttpException(
 diff --git a/app/models/schema.py b/app/models/schema.py
-index c4d12e1..80b85bd 100644
+index c4d12e1..e176bc1 100644
 --- a/app/models/schema.py
 +++ b/app/models/schema.py
 @@ -1,6 +1,6 @@
@@ -112,7 +112,7 @@ index c4d12e1..80b85bd 100644
 +class PhoenixNewsAction(BaseModel):
 +    model_config = ConfigDict(extra="forbid")
 +    version: Literal[1]
-+    kind: Literal["applications", "calendar", "jewellery", "conveyor", "rainfall", "network"]
++    kind: Literal["rainfall"]
 +    count: int = Field(ge=1, le=10000, strict=True)
 +    phase: int = Field(ge=0, le=17, strict=True)
 +    evidence: str = Field(min_length=1, max_length=700)
@@ -716,7 +716,7 @@ index 2176fa1..2fc193a 100644
                  return _FakeVideoClip(end_time - start_time)
 diff --git a/app/services/phoenix_storyboard.py b/app/services/phoenix_storyboard.py
 new file mode 100644
-index 0000000..638d529
+index 0000000..b67fe1e
 --- /dev/null
 +++ b/app/services/phoenix_storyboard.py
 @@ -0,0 +1,1542 @@
@@ -1207,7 +1207,7 @@ index 0000000..638d529
 +                if shot.get("editorialMotion"):
 +                    recipe.update(version=8, motion=shot["editorialMotion"])
 +                if shot.get("motionLayerProtocol") in ("illustrated-action-v1", "generated-video-v1"):
-+                    recipe.update(version=11, action=shot["motionLayerHash"], layer_protocol=shot["motionLayerProtocol"])
++                    recipe.update(version=13, action=shot["motionLayerHash"], layer_protocol=shot["motionLayerProtocol"])
 +                elif shot.get("motionLayerHash"):
 +                    recipe.update(version=9, layer=shot["motionLayerHash"], placement=shot["motionPlacement"],
 +                                  motion_mode=shot["motionMode"], layer_protocol=shot["motionLayerProtocol"])
@@ -2373,18 +2373,18 @@ index 0000000..c6a7959
 +            layer.close()
 diff --git a/app/services/phoenix_news_action.py b/app/services/phoenix_news_action.py
 new file mode 100644
-index 0000000..dac77ad
+index 0000000..338da3f
 --- /dev/null
 +++ b/app/services/phoenix_news_action.py
-@@ -0,0 +1,183 @@
+@@ -0,0 +1,151 @@
 +"""Source-backed, fixed-camera explanatory action. No camera transforms or warps."""
 +import hashlib
 +import json
 +import math
 +import re
-+from PIL import Image, ImageDraw, ImageFont
++from PIL import Image, ImageDraw
 +
-+KINDS = {"applications", "calendar", "jewellery", "conveyor", "rainfall", "network"}
++KINDS = {"rainfall"}
 +
 +
 +def validate_action(action, painting_hash, expected_hash):
@@ -2408,158 +2408,126 @@ index 0000000..dac77ad
 +
 +
 +def action_frame(background, elapsed, duration, action, narration):
-+    """New object poses and visible state changes, drawn one frame at a time."""
++    """Animate a supported painted surface; other actions use generated video."""
++    if action["kind"] != "rainfall":
++        raise ValueError("This scene requires a checked generated action video.")
++    return _rainfall_frame(background, elapsed, duration, action)
++
++
++from functools import lru_cache
++from PIL import ImageFilter
++
++
++@lru_cache(maxsize=2)
++def _flood_mask(width, height, pixels):
++    """Keep stationary buildings, plants and vehicle edges out of the water."""
++    painting = Image.frombytes("RGB", (width, height), pixels)
++    edge = painting.convert("L").filter(ImageFilter.FIND_EDGES)
++    data, edges = painting.load(), edge.load()
++    mask = Image.new("L", (width, height))
++    target = mask.load()
++    horizon = .43
++    for y in range(round(height * horizon), height):
++        depth = (y / height - horizon) / (1 - horizon)
++        spread = width * (.045 + .67 * depth)
++        left, right = max(0, round(width * .5 - spread)), min(width, round(width * .5 + spread))
++        for x in range(left, right):
++            red, green, blue = data[x, y]
++            # Existing muddy or reflective water, excluding dark tree trunks,
++            # saturated vegetation and high-contrast fixed-object contours.
++            water = (max(red, green, blue) > 64 and blue > red * .40 and green > red * .50
++                     and not green > max(red * 1.07, blue * 1.22)
++                     and (y > height * .65 or edges[x, y] < 39))
++            if water:
++                side = min(1, (x - left) / max(1, width * .035), (right - x) / max(1, width * .035))
++                target[x, y] = round(155 * _smooth(depth, 0, .16) * max(0, side))
++    edge.close()
++    return painting, mask.filter(ImageFilter.GaussianBlur(max(.5, width / 576)))
++
++
++def _rainfall_frame(background, elapsed, duration, action):
++    """Animate the painted flooded street itself at its existing perspective."""
 +    w, h = background.size
++    base, mask = _flood_mask(w, h, background.convert("RGB").tobytes())
++    phase = action.get("phase", 0)
++    # Small, local fluid refraction preserves the actual painted water texture.
++    # The mask holds buildings, vehicles, trees and the camera completely fixed.
++    mesh = []
++    step = max(12, round(w / 18))
++    for top in range(0, h, step):
++        bottom = min(h, top + step)
++        for left in range(0, w, step):
++            right = min(w, left + step)
++            def source(x, y):
++                depth = max(0, (y / h - .43) / .57)
++                wave = math.sin(y / h * 37 + elapsed * 3.2 + phase * .8)
++                drift = math.sin(x / w * 16 + elapsed * 1.7 + phase)
++                dx = depth * w * .009 * (wave + .35 * drift)
++                dy = -depth * elapsed * h * .015 + depth * h * .005 * math.sin(y / h * 27 + elapsed * 2.6 + phase)
++                return min(w - 1, max(0, x + dx)), min(h - 1, max(0, y + dy))
++            points = [source(left, top), source(left, bottom), source(right, bottom), source(right, top)]
++            mesh.append(((left, top, right, bottom), tuple(value for point in points for value in point)))
++    water = base.transform((w, h), Image.Transform.MESH, mesh, Image.Resampling.BICUBIC)
++    frame = Image.composite(water, base, mask).convert("RGBA")
++    water.close()
++    sheen = Image.new("RGBA", (w, h))
++    ink = ImageDraw.Draw(sheen)
 +    scale = w / 576
-+    frame = background.copy().convert("RGBA")
-+    layer = Image.new("RGBA", (576, 1024))
-+    draw = ImageDraw.Draw(layer)
-+    t = min(1, max(0, elapsed / max(.1, duration)))
-+    ink = "#4c3835"
-+    def ellipse(box, fill, outline=None, width=2):
-+        draw.ellipse(box, fill=fill, outline=outline, width=width)
-+    def line(points, fill=ink, width=4):
-+        draw.line(points, fill=fill, width=width, joint="curve")
-+    def poly(points, fill, outline=None):
-+        draw.polygon(points, fill=fill)
-+        if outline: line(points+[points[0]], outline, 3)
-+    def rect(box, fill, radius=9, outline=None, width=3):
-+        draw.rounded_rectangle(box, radius=radius, fill=fill, outline=outline, width=width)
-+    # A painted foreground belongs to the same scene, and feathers into the
-+    # existing painting rather than covering it with a graphic card.
-+    for y in range(580,1024):
-+        a=round(220 * _smooth(y,580,735))
-+        draw.line([(0,y),(576,y)], fill=(122,85,53,a))
-+    kind = action["kind"]
-+    if kind == "applications":
-+        # Laptop keyboard, hinged screen and articulated writing hand.
-+        rect((55,478,350,668), "#463e49", 17, "#d9a46b")
-+        rect((69,490,336,647), "#1b3446", 8)
-+        for row in range(5):
-+            line([(91,517+row*23),(311,517+row*23)], "#a5c8bf", 5)
-+        poly([(55,668),(350,668),(392,723),(23,723)], "#ae957d", ink)
-+        for row in range(3):
-+            for col in range(10):
-+                x=59+col*26-row*7
-+                rect((x,679+row*12,x+20,687+row*12),"#51494b",2)
-+        progress=_smooth(t,.05,.84)
-+        # Each application is a new page and settles into a growing stack.
-+        total=8
-+        for i in range(total):
-+            q=min(1,max(0,progress*total-i))
-+            if q<=0: continue
-+            x=132+(365-132)*q
-+            y=559+(817-i*7-559)*q-140*math.sin(q*math.pi)
-+            rect((x-44,y-58,x+44,y+58),"#eedbc0",3,ink,2)
-+            for k in range(4): line([(x-29,y-30+k*14),(x+24,y-30+k*14)],"#9c8e82",2)
-+        # Fingers press the keyboard independently, rather than translating an image.
-+        arm_x=83+12*math.sin(t*math.pi*6)
-+        poly([(20,847),(68,800),(arm_x+30,713),(arm_x+54,722),(116,832),(70,892)],"#ba7f5b",ink)
-+        ellipse((arm_x+17,697,arm_x+67,742),"#c58b67",ink)
-+        for i in range(3):
-+            tip=701+8*math.sin(t*math.pi*8+i)
-+            line([(arm_x+37+i*8,721),(arm_x+40+i*8,tip)],"#dfae87",7)
-+        if re.search(r"\b(?:no job|no offer|rejected|without|unsuccessful|failed)\b", narration,re.I):
-+            q=_smooth(t,.62,.92)
-+            line([(205,529),(256,581)],"#cb7970",max(1,round(7*q)))
-+            line([(256,529),(205,581)],"#cb7970",max(1,round(7*q)))
-+        elif re.search(r"\b(?:found work|job offer|hired|secured|got a job)\b",narration,re.I) and t>.65:
-+            q=_smooth(t,.65,.93)
-+            line([(177,553),(207,581),(207+q*68,581-q*65)],"#a9c79d",8)
-+    elif kind == "calendar":
-+        count=action["count"]
-+        phase=min(count-.00001,t*count)
-+        page=int(phase); flip=phase-page
-+        # The visible month count is derived from a source-supported time span.
-+        rect((146,403,450,758),"#e3bb83",14,ink)
-+        rect((158,453,438,746),"#f8ead2",4,ink)
-+        for x in range(182,433,42): line([(x,498),(x,724)],"#cbb593",2)
-+        for y in range(498,725,44): line([(180,y),(422,y)],"#cbb593",2)
-+        angle=flip*math.pi
-+        cover=abs(math.cos(angle))*276
-+        if flip<.5:
-+            poly([(160,455),(160+cover,455),(160+cover,739),(160,739)],"#fff1d6",ink)
-+        else:
-+            poly([(160-cover*.55,455),(160,455),(160,739),(160-cover*.55,739)],"#d4b589",ink)
-+        for x in [198,264,330,396]:
-+            ellipse((x-6,421,x+6,473),"#514c43","#d7c9ae",3)
-+        # The marks accumulate. Their count reflects elapsed source months.
-+        for i in range(page+1):
-+            x=186+(i%6)*39; y=520+(i//6)*43
-+            line([(x-8,y-7),(x+8,y+7)],"#a3483c",4)
-+            line([(x+8,y-7),(x-8,y+7)],"#a3483c",4)
-+    elif kind == "jewellery":
-+        # Explain the curved bands in a jar without inventing a discovery,
-+        # handover or opening ceremony. Bands turn to show their open centres.
-+        ellipse((122,831,480,878),"#523522")
-+        poly([(171,551),(435,551),(469,663),(442,831),(169,831),(143,663)],"#a36742",ink)
-+        ellipse((171,526,435,589),"#d9b27f",ink)
-+        ellipse((188,541,418,580),"#3a2730",ink)
-+        rect((188,599,418,814),"#3a2730",33,"#d9b27f",4)
-+        for i in range(4):
-+            x=241+(i%2)*111; y=652+(i//2)*107
-+            angle=_smooth(t,.1,.9)*math.pi*.55+i*.32
-+            half=max(16,abs(math.cos(angle))*34)
-+            ellipse((x-half,y-38,x+half,y+38),"#d4983b","#ffdc8d",5)
-+            ellipse((x-half*.63,y-27,x+half*.63,y+27),"#3a2730","#82532d",3)
-+            shine=x-half*.45+half*.9*_smooth(t,.2,.95)
-+            line([(shine-6,y-23),(shine+6,y-12)],"#fff4c1",3)
-+    elif kind == "conveyor":
-+        rect((0,672,576,735),"#5d6a66",14,ink)
-+        for x in range(-60,620,58):
-+            at=x+(elapsed*65)%58
-+            ellipse((at,684,at+43,725),"#b3ae91",ink)
-+            line([(at+21,687),(at+21+14*math.sin(elapsed*3),720)],ink,2)
-+        # Boards travel under a hinged two-part assembly arm.
-+        for i in range(3):
-+            x=(i*230+elapsed*72)%870-150
-+            rect((x,630,x+119,672),"#548e67",4,ink)
-+            for k in range(3): rect((x+15+k*29,640,x+33+k*29,659),"#2d3235",2)
-+        pivot=(450,412); elbow=(405+24*math.sin(elapsed*2),509)
-+        hand=(350+31*math.sin(elapsed*2),622+9*math.cos(elapsed*2))
-+        line([pivot,elbow,hand],"#b8b7a0",24); line([pivot,elbow,hand],"#5b686d",9)
-+        for p in [pivot,elbow]: ellipse((p[0]-16,p[1]-16,p[0]+16,p[1]+16),"#ddd2ad",ink)
-+        line([(hand[0]-16,hand[1]+15),hand,(hand[0]+16,hand[1]+15)],"#e7cd83",6)
-+    elif kind == "rainfall":
-+        for i in range(46):
-+            x=(i*47)%596-10; y=300+((i*89+elapsed*190)%480)
-+            line([(x,y),(x-13,y+40)],"#b6d8de",3)
-+        level=842-98*_smooth(t,.15,.9)
-+        poly([(0,level),(576,level-8),(576,950),(0,950)],"#406c7a")
-+        for i in range(15):
-+            x=(i*65+elapsed*47)%660-45
-+            y=level+13+(i%4)*27
-+            line([(x,y),(x+31,y-3),(x+53,y+1)],"#a3c3bc",3)
-+        rect((191,575,414,793),"#c5b58d",4,ink)
-+        poly([(163,580),(306,480),(446,580)],"#835446",ink)
-+        rect((269,685,330,792),"#52433c",2)
-+        # Water occludes the base in the correct depth order.
-+        poly([(0,level+8),(576,level),(576,950),(0,950)],"#427384")
-+    elif kind == "network":
-+        points=[(123,443),(438,431),(288,617),(116,802),(454,797)]
-+        for i,p in enumerate(points):
-+            for j,q in enumerate(points[i+1:]):
-+                line([p,q],"#6b947f",5)
-+                phase=(elapsed*.27+i*.23+j*.17)%1
-+                x=p[0]+(q[0]-p[0])*phase; y=p[1]+(q[1]-p[1])*phase
-+                ellipse((x-7,y-7,x+7,y+7),"#f5daa0")
-+        failed=bool(re.search(r"\b(?:outage|offline|disrupted|failure|blocked|hack)\w*\b",narration,re.I))
-+        for i,(x,y) in enumerate(points):
-+            rect((x-33,y-26,x+33,y+26),"#d0c39c",6,ink)
-+            rect((x-25,y-18,x+25,y+18),"#2c4a55",3)
-+            if failed and t>.35 and i==2:
-+                line([(x-10,y-10),(x+10,y+10)],"#e69b78",5)
-+                line([(x-10,y+10),(x+10,y-10)],"#e69b78",5)
-+            else: ellipse((x-7,y-7,x+7,y+7),"#a8d6a9")
-+    # Fixed layout leaves the lower fifth to measured subtitles and social controls.
-+    factor=min(frame.width/576,frame.height/1024)*.82
-+    resized=layer.resize((round(576*factor),round(1024*factor)),Image.Resampling.LANCZOS)
-+    layer.close()
-+    layer=resized
-+    offset_y=0 if frame.height>frame.width else (frame.height-layer.height)//2
-+    frame.alpha_composite(layer,((frame.width-layer.width)//2,offset_y))
-+    layer.close()
-+    return frame.convert("RGB")
++    # Foam ribbons advect down the perspective corridor with the current.
++    for i in range(26):
++        progress = (i * .193 + elapsed * (.115 + .012 * (phase % 3))) % 1
++        depth = .09 + .91 * progress ** 1.25
++        y = h * (.47 + .54 * depth)
++        centre = .5 + math.sin(i * 7.13 + phase * 1.7) * (.04 + .43 * depth)
++        x = w * centre
++        if not (0 <= x < w and 0 <= y < h) or mask.getpixel((round(x), round(y))) < 30:
++            continue
++        length = w * (.014 + .065 * depth)
++        pts = [(x - length + j * length / 4, y + math.sin(j * .95 + i + elapsed) * (1 + depth * h * .0025)) for j in range(9)]
++        alpha = round(35 + 80 * math.sin(progress * math.pi))
++        ink.line(pts, fill=(240, 227, 193, alpha), width=max(1, round(scale * (1 + depth * 2))), joint="curve")
++    # Rain impacts expand as shallow ellipses on the same visible water plane.
++    for i in range(21):
++        life = (elapsed * .72 + i * .217) % 1
++        depth = .1 + .85 * ((i * .381 + phase * .173) % 1)
++        x = w * (.5 + math.sin(i * 4.97 + phase) * (.045 + depth * .46))
++        y = h * (.47 + depth * .52)
++        if not (0 <= x < w and 0 <= y < h) or mask.getpixel((round(x), round(y))) < 35:
++            continue
++        radius = (2 + 19 * life) * scale * (.3 + depth)
++        alpha = round(105 * (1 - life))
++        ink.ellipse((x - radius, y - radius * .23, x + radius, y + radius * .23),
++                    outline=(242, 230, 202, alpha), width=max(1, round(scale)))
++    # A few painted leaves and tiny twigs drift with the current, retaining
++    # perspective. These are debris already present in the source paintings.
++    for i in range(7):
++        progress = (i * .174 + elapsed * .068 + phase * .13) % 1
++        depth = progress ** 1.35
++        y = h * (.49 + .57 * depth)
++        x = w * (.5 + math.sin(i * 8.17 + phase) * (.025 + depth * .38))
++        if not (0 <= x < w and 0 <= y < h) or mask.getpixel((round(x), round(y))) < 45:
++            continue
++        size = scale * (2 + depth * 13)
++        angle = .7 * math.sin(elapsed * 1.15 + i * 3.1)
++        dx, dy = math.cos(angle) * size, math.sin(angle) * size
++        points = [(x - dx, y - dy), (x + dy * .32, y - dx * .32),
++                  (x + dx, y + dy), (x - dy * .32, y + dx * .32)]
++        ink.polygon(points, fill=(99, 92, 55, 190))
++        ink.line([(x - dx * .8, y - dy * .8), (x + dx * .8, y + dy * .8)], fill=(175, 150, 89, 190), width=max(1, round(scale)))
++    frame.alpha_composite(sheen)
++    sheen.close()
++    rain = Image.new("RGBA", (w, h))
++    drops = ImageDraw.Draw(rain)
++    for i in range(max(45, round(w / 4))):
++        x = ((i * 79.17 + phase * 41) % (w + 40)) - 20
++        y = ((i * 137.31 + elapsed * (h * .44 + i % 7 * 11)) % (h + 70)) - 35
++        length = scale * (10 + i % 15)
++        drops.line([(x, y), (x - length * .28, y + length)], fill=(219, 229, 220, 25 + i % 25), width=max(1, round(scale)))
++    frame.alpha_composite(rain)
++    rain.close()
++    result = frame.convert("RGB")
++    frame.close()
++    return result
 diff --git a/app/services/phoenix_artifacts.py b/app/services/phoenix_artifacts.py
 new file mode 100644
 index 0000000..37cf817

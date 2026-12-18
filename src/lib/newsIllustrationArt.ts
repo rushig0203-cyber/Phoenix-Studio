@@ -19,7 +19,7 @@ export async function prepareNewsActionArt(input: Input, art: readonly NewsIllus
   const result: (NewsIllustrationArt & { action?: NewsAction; video?: {base64:string;sha256:string;seconds:number}; actionDigest:string })[] = [];
   for (const asset of art) {
     const action = newsAction(input.research,input.storyboard[asset.section],asset.section);
-    if (action) { result.push({...asset,action,actionDigest:digestOf(asset.digest+action.digest)}); continue; }
+    if (action?.kind === "rainfall") { result.push({...asset,action,actionDigest:digestOf(asset.digest+action.digest)}); continue; }
     const {prepareGeneratedScene} = await import("./generatedScene");
     const directory = path.join(process.cwd(),"storage","Phoenix Studio Review Files","work",`news-art-${input.jobId}`);
     const beat = input.storyboard[asset.section];
