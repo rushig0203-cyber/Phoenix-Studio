@@ -78,4 +78,10 @@ class ActionTests(unittest.TestCase):
             with module.action_frame(plate,2,6,recipe("rainfall"),"The street was flooded.") as frame:
                 self.assertEqual(frame.size,plate.size)
                 self.assertLess(max(abs(a-b) for a,b in zip(frame.getpixel((0,0)),plate.getpixel((0,0)))),20)
+    def test_water_particle_at_bottom_edge_does_not_sample_outside_the_canvas(self):
+        # At phase 0 / frame 7, one foam centre is h-0.01. Rounding it to h
+        # used to crash the full report despite passing sampled previews.
+        with Image.new("RGB",(482,858),"#837c63") as plate:
+            with module.action_frame(plate,7/15,6,recipe("rainfall"),"The street flooded.") as frame:
+                self.assertEqual(frame.size,plate.size)
 if __name__=="__main__":unittest.main()

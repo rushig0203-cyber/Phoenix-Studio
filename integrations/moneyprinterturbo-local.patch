@@ -2373,7 +2373,7 @@ index 0000000..c6a7959
 +            layer.close()
 diff --git a/app/services/phoenix_news_action.py b/app/services/phoenix_news_action.py
 new file mode 100644
-index 0000000..338da3f
+index 0000000..ddcbae7
 --- /dev/null
 +++ b/app/services/phoenix_news_action.py
 @@ -0,0 +1,151 @@
@@ -2480,7 +2480,7 @@ index 0000000..338da3f
 +        y = h * (.47 + .54 * depth)
 +        centre = .5 + math.sin(i * 7.13 + phase * 1.7) * (.04 + .43 * depth)
 +        x = w * centre
-+        if not (0 <= x < w and 0 <= y < h) or mask.getpixel((round(x), round(y))) < 30:
++        if not (0 <= x < w and 0 <= y < h) or mask.getpixel((int(x), int(y))) < 30:
 +            continue
 +        length = w * (.014 + .065 * depth)
 +        pts = [(x - length + j * length / 4, y + math.sin(j * .95 + i + elapsed) * (1 + depth * h * .0025)) for j in range(9)]
@@ -2492,7 +2492,7 @@ index 0000000..338da3f
 +        depth = .1 + .85 * ((i * .381 + phase * .173) % 1)
 +        x = w * (.5 + math.sin(i * 4.97 + phase) * (.045 + depth * .46))
 +        y = h * (.47 + depth * .52)
-+        if not (0 <= x < w and 0 <= y < h) or mask.getpixel((round(x), round(y))) < 35:
++        if not (0 <= x < w and 0 <= y < h) or mask.getpixel((int(x), int(y))) < 35:
 +            continue
 +        radius = (2 + 19 * life) * scale * (.3 + depth)
 +        alpha = round(105 * (1 - life))
@@ -2505,7 +2505,7 @@ index 0000000..338da3f
 +        depth = progress ** 1.35
 +        y = h * (.49 + .57 * depth)
 +        x = w * (.5 + math.sin(i * 8.17 + phase) * (.025 + depth * .38))
-+        if not (0 <= x < w and 0 <= y < h) or mask.getpixel((round(x), round(y))) < 45:
++        if not (0 <= x < w and 0 <= y < h) or mask.getpixel((int(x), int(y))) < 45:
 +            continue
 +        size = scale * (2 + depth * 13)
 +        angle = .7 * math.sin(elapsed * 1.15 + i * 3.1)
